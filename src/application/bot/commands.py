@@ -26,7 +26,8 @@ class TeleBotCommandsMixin:
             "/status [full] - show bot + Codex status\n"
             "/stop - interrupt the active turn\n"
             "/cancel - cancel an active prompt\n"
-            "/help - show this message"
+            "/help - show this message\n"
+            "Tip: send a photo/image (with optional caption) to prompt with image context."
         )
 
     async def handle_new(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

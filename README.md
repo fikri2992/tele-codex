@@ -53,3 +53,4 @@ Minimal Telegram bot that forwards chat messages to a local `codex app-server` p
 - `/status [full]` show compact status or full diagnostics
 - `/thread` show current thread id (debug)
 - `/help` show help
+- Send a photo/image (optional caption) to run multimodal prompts.

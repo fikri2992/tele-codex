@@ -6,6 +6,7 @@ from src.application.bot.callbacks import TeleBotCallbacksMixin
 from src.application.bot.commands import TeleBotCommandsMixin
 from src.application.bot.core import TeleBotCoreMixin
 from src.application.bot.live import TeleBotLiveMixin
+from src.application.bot.media import TeleBotMediaMixin
 from src.application.bot.model_ui import TeleBotModelUIMixin
 from src.application.bot.panel_ui import TeleBotPanelUIMixin
 from src.application.bot.resume_ui import TeleBotResumeUIMixin
@@ -22,6 +23,7 @@ class TeleCodexBot(
     TeleBotPanelUIMixin,
     TeleBotLiveMixin,
     TeleBotTurnsMixin,
+    TeleBotMediaMixin,
     TeleBotApprovalsMixin,
 ):
     pass

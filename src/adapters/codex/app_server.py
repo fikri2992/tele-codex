@@ -206,14 +206,41 @@ class CodexAppServer:
         approval_policy: str | None = None,
         network_access: bool | None = None,
     ) -> TurnSession:
+        return await self.start_turn_inputs(
+            thread_id,
+            [{"type": "text", "text": text}],
+            model=model,
+            effort=effort,
+            sandbox_type=sandbox_type,
+            approval_policy=approval_policy,
+            network_access=network_access,
+        )
+
+    async def start_turn_inputs(
+        self,
+        thread_id: str,
+        input_items: list[dict[str, Any]],
+        *,
+        model: str | None = None,
+        effort: str | None = None,
+        sandbox_type: str | None = None,
+        approval_policy: str | None = None,
+        network_access: bool | None = None,
+    ) -> TurnSession:
         sandbox_policy = self._build_sandbox_policy(
             sandbox_type=sandbox_type,
             network_access=network_access,
         )
         resolved_approval = approval_policy or self._settings.codex_approval_policy
+        clean_items: list[dict[str, Any]] = []
+        for item in input_items:
+            if isinstance(item, dict):
+                clean_items.append(item)
+        if not clean_items:
+            raise ValueError("turn input cannot be empty")
         params: dict[str, Any] = {
             "threadId": thread_id,
-            "input": [{"type": "text", "text": text}],
+            "input": clean_items,
             "cwd": self._settings.codex_cwd,
             "approvalPolicy": resolved_approval,
             "sandboxPolicy": sandbox_policy,

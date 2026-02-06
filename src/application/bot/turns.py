@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 
 from telegram import Bot, Update
 from telegram.constants import ChatAction, ParseMode
@@ -28,12 +29,14 @@ class TeleBotTurnsMixin:
         *,
         reply_to_message_id: int | None = None,
         kind: str = "message",
-        review_target: dict[str, str] | None = None,
+        input_items: list[dict[str, Any]] | None = None,
+        review_target: dict[str, Any] | None = None,
     ) -> int:
         queue = self._queued_turns.setdefault(chat_id, [])
         item = QueuedTurn(
             kind=kind,
             text=text,
+            input_items=input_items,
             review_target=review_target,
             reply_to_message_id=reply_to_message_id,
         )
@@ -155,6 +158,16 @@ class TeleBotTurnsMixin:
                 instructions = str(target.get("instructions") or "").strip()
                 return f"[review] {_truncate(' '.join(instructions.split()), 56)}"
             return "[review] uncommitted changes"
+        inputs = item.input_items if isinstance(item.input_items, list) else []
+        has_image = any(
+            isinstance(entry, dict) and str(entry.get("type") or "").strip() in {"localImage", "image"}
+            for entry in inputs
+        )
+        if has_image:
+            caption = " ".join((item.text or "").split()).strip()
+            if caption:
+                return f"[image] {_truncate(caption, 60)}"
+            return "[image] (no caption)"
         text = item.text or ""
         return _truncate(" ".join(text.split()), 72)
 
@@ -202,7 +215,11 @@ class TeleBotTurnsMixin:
                 "text": (
                     "Review queued. Starting review..."
                     if queued.kind == "review"
-                    else "Received. Starting turn..."
+                    else (
+                        "Image received. Starting turn..."
+                        if self._queue_preview(queued).startswith("[image]")
+                        else "Received. Starting turn..."
+                    )
                 ),
                 "disable_notification": True,
             }
@@ -219,9 +236,6 @@ class TeleBotTurnsMixin:
                         delivery="inline",
                     )
                 else:
-                    text = (queued.text or "").strip()
-                    if not text:
-                        return
                     selected_effort = self.get_selected_effort_for_chat(chat_id)
                     if selected_effort:
                         model_id = self._effective_model_id_for_chat(chat_id)
@@ -232,9 +246,15 @@ class TeleBotTurnsMixin:
                     permission_profile = self._effective_permission_profile(chat_id)
                     sandbox_type = permission_profile.get("sandbox_type")
                     sandbox_override = sandbox_type if isinstance(sandbox_type, str) else None
-                    session = await self._codex.start_turn(
+                    turn_inputs = queued.input_items if isinstance(queued.input_items, list) else None
+                    if not turn_inputs:
+                        text = (queued.text or "").strip()
+                        if not text:
+                            return
+                        turn_inputs = [{"type": "text", "text": text}]
+                    session = await self._codex.start_turn_inputs(
                         thread_id,
-                        text,
+                        turn_inputs,
                         model=self.get_selected_model_for_chat(chat_id),
                         effort=selected_effort,
                         sandbox_type=sandbox_override,

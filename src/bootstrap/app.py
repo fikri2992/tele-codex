@@ -37,6 +37,8 @@ async def main() -> None:
     app.add_handler(CommandHandler("stop", tele_bot.handle_stop))
     app.add_handler(CallbackQueryHandler(tele_bot.handle_approval_callback, pattern=r"^a:"))
     app.add_handler(CallbackQueryHandler(tele_bot.handle_ui_callback, pattern=r"^u:"))
+    app.add_handler(MessageHandler(filters.PHOTO, tele_bot.handle_media))
+    app.add_handler(MessageHandler(filters.Document.IMAGE, tele_bot.handle_media))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, tele_bot.handle_text))
 
     approval_task: asyncio.Task[None] | None = None
