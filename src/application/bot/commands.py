@@ -21,7 +21,7 @@ class TeleBotCommandsMixin:
             "/model [id|default] - select model + thinking level for this chat\n"
             "/queue - show queued messages/reviews/commits for this chat\n"
             "/review [branch <name>|commit <sha>|custom <instructions>] - run code review\n"
-            "/commit [instructions] - commit current changes with fast model profile\n"
+            "/commit [instructions] - draft message with fast model, then commit locally\n"
             "/panel - show session panel\n"
             "/thread - show current thread id\n"
             "/status [full] - show bot + Codex status\n"

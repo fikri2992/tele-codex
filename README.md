@@ -48,7 +48,7 @@ Minimal Telegram bot that forwards chat messages to a local `codex app-server` p
 - `/model [id|default]` select model for this chat (2-step inline flow: model -> thinking level)
 - `/queue` show queued messages/reviews/commits for this chat
 - `/review [branch <name>|commit <sha>|custom <instructions>]` run Codex code review (default: uncommitted changes)
-- `/commit [instructions]` create one git commit for current changes using commit model profile (`gpt-5.1-codex-mini`, `medium`)
+- `/commit [instructions]` draft commit message with fast model (`gpt-5.1-codex-mini`, `medium`, read-only) then commit locally
 - `/stop` interrupt the active turn
 - `/cancel` cancel an active prompt (search/rename)
 - `/status [full]` show compact status or full diagnostics

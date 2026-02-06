@@ -11,10 +11,7 @@ from telegram.ext import ContextTypes
 
 from src.adapters.telegram.formatting import _markdown_to_telegram_html
 from src.domain.models import QueuedTurn
-from src.shared.utils import _as_clean_str, _chunk_text, _truncate
-
-COMMIT_FAST_MODEL = "gpt-5.1-codex-mini"
-COMMIT_FAST_EFFORT = "medium"
+from src.shared.utils import _chunk_text, _truncate
 
 
 class TeleBotTurnsMixin:
@@ -137,43 +134,6 @@ class TeleBotTurnsMixin:
             name=f"turn-queue:{chat_id}",
         )
 
-    def _build_commit_prompt(self, instruction: str | None) -> str:
-        clean = " ".join((instruction or "").split()).strip()
-        lines = [
-            "Create exactly one git commit for the current repository changes.",
-            "Inspect staged, unstaged, and untracked changes before committing.",
-            "Use a concise, professional commit message.",
-            "Do not push, do not create tags, and do not amend previous commits.",
-            "If there is nothing to commit, explain that clearly and stop.",
-        ]
-        if clean:
-            lines.append(f"Additional instruction from user: {clean}")
-        lines.append("After completion, report: commit SHA, commit subject, and changed files count.")
-        return "\n".join(lines)
-
-    async def _resolve_commit_overrides(self, chat_id: int) -> tuple[str | None, str | None]:
-        preferred_model = COMMIT_FAST_MODEL
-        preferred_effort = COMMIT_FAST_EFFORT
-
-        selected_model = self.get_selected_model_for_chat(chat_id)
-        chosen_model: str | None = preferred_model
-        chosen_effort: str | None = preferred_effort
-        try:
-            models = await self._refresh_models(force=False, max_age_s=300.0)
-            known_ids = {_as_clean_str(item.get("id")) for item in models if isinstance(item, dict)}
-            known_ids.discard(None)
-            if known_ids and preferred_model not in known_ids:
-                chosen_model = selected_model
-        except Exception:
-            chosen_model = selected_model
-
-        target_model = chosen_model or self._effective_model_id_for_chat(chat_id)
-        supported = self._supported_efforts_for_model(target_model)
-        if supported and preferred_effort not in supported:
-            fallback_effort, _source = self._effective_effort_summary(chat_id, target_model)
-            chosen_effort = fallback_effort
-        return (chosen_model, chosen_effort)
-
     async def _run_turn_queue(self, chat_id: int, bot: Bot) -> None:
         current = asyncio.current_task()
         try:
@@ -241,19 +201,36 @@ class TeleBotTurnsMixin:
                         delivery="inline",
                     )
                 elif queued.kind == "commit":
-                    commit_prompt = self._build_commit_prompt(queued.text)
+                    commit_context = await self._build_commit_input_context()
+                    if not bool(commit_context.get("has_changes")):
+                        try:
+                            await bot.delete_message(chat_id=chat_id, message_id=placeholder.message_id)
+                        except Exception:
+                            pass
+                        no_change_kwargs: dict[str, object] = {
+                            "chat_id": chat_id,
+                            "text": "No changes to commit.",
+                            "disable_notification": True,
+                        }
+                        if queued.reply_to_message_id is not None:
+                            no_change_kwargs["reply_to_message_id"] = queued.reply_to_message_id
+                            no_change_kwargs["allow_sending_without_reply"] = True
+                        await bot.send_message(**no_change_kwargs)
+                        return
+                    commit_prompt = self._build_commit_prompt(
+                        queued.text,
+                        status_snapshot=str(commit_context.get("status") or ""),
+                        diff_snapshot=str(commit_context.get("diff") or ""),
+                    )
                     commit_model, commit_effort = await self._resolve_commit_overrides(chat_id)
-                    permission_profile = self._effective_permission_profile(chat_id)
-                    sandbox_type = permission_profile.get("sandbox_type")
-                    sandbox_override = sandbox_type if isinstance(sandbox_type, str) else None
                     session = await self._codex.start_turn_inputs(
                         thread_id,
                         [{"type": "text", "text": commit_prompt}],
                         model=commit_model,
                         effort=commit_effort,
-                        sandbox_type=sandbox_override,
-                        approval_policy=self._effective_approval_policy_for_chat(chat_id),
-                        network_access=self._effective_network_access_for_chat(chat_id),
+                        sandbox_type="readOnly",
+                        approval_policy="never",
+                        network_access=False,
                     )
                 else:
                     selected_effort = self.get_selected_effort_for_chat(chat_id)
@@ -391,6 +368,8 @@ class TeleBotTurnsMixin:
                 final_text = session.agent_text.strip()
                 if not final_text and session.error:
                     final_text = f"(Codex error) {session.error}"
+                if queued.kind == "commit" and not session.error:
+                    final_text = await self._apply_local_commit(final_text)
                 if not final_text:
                     final_text = "(No response.)"
 
