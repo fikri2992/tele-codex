@@ -94,8 +94,16 @@ class TeleBotPanelUIMixin:
                 )
                 self.set_panel_message_id(chat_id, panel_id)
                 return
-            except BadRequest:
-                pass
+            except BadRequest as e:
+                msg = str(e).lower()
+                if "message is not modified" in msg:
+                    self.set_panel_message_id(chat_id, panel_id)
+                    return
+                # Fallback to a new panel message only when the previous one is no longer editable.
+                if "message to edit not found" in msg or "message can't be edited" in msg:
+                    pass
+                else:
+                    raise
 
         if reply_to is not None:
             msg = await reply_to.reply_text(text, reply_markup=markup)
