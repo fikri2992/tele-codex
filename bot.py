@@ -29,6 +29,11 @@ from telegram.ext import (
 STATE_PATH = Path("data/state.json")
 DEFAULT_THREAD_SOURCE_KINDS = ["cli", "vscode", "exec", "appServer"]
 LIVE_SPINNER_FRAMES = ["|", "/", "-", "\\"]
+IGNORED_CODEX_STDERR_SUBSTRINGS = (
+    "state db missing rollout path for thread",
+    "state db record_discrepancy: list_threads_with_db_fallback",
+    "Falling back on rollout system",
+)
 
 
 def _parse_bool(value: str | None, *, default: bool = False) -> bool:
@@ -444,6 +449,9 @@ class JsonRpcProcess:
                 except Exception:
                     text = repr(line)
                 if text:
+                    # Codex currently emits these during state-db fallback even when requests succeed.
+                    if any(marker in text for marker in IGNORED_CODEX_STDERR_SUBSTRINGS):
+                        continue
                     print(f"[codex] {text}")
 
     async def _handle_message(self, msg: dict[str, Any]) -> None:
@@ -1979,7 +1987,8 @@ async def main() -> None:
     tele_bot = TeleCodexBot(settings)
     await tele_bot.start()
 
-    app = Application.builder().token(settings.telegram_bot_token).build()
+    # Allow control commands (e.g. /stop) to be processed while a long-running turn is streaming.
+    app = Application.builder().token(settings.telegram_bot_token).concurrent_updates(8).build()
 
     app.add_handler(CommandHandler(["start", "help"], tele_bot.handle_help))
     app.add_handler(CommandHandler("new", tele_bot.handle_new))
