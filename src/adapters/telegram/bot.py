@@ -1,0 +1,25 @@
+from __future__ import annotations
+
+from src.application.bot.approvals import TeleBotApprovalsMixin
+from src.application.bot.callbacks import TeleBotCallbacksMixin
+from src.application.bot.commands import TeleBotCommandsMixin
+from src.application.bot.core import TeleBotCoreMixin
+from src.application.bot.live import TeleBotLiveMixin
+from src.application.bot.model_ui import TeleBotModelUIMixin
+from src.application.bot.panel_ui import TeleBotPanelUIMixin
+from src.application.bot.resume_ui import TeleBotResumeUIMixin
+from src.application.bot.turns import TeleBotTurnsMixin
+
+
+class TeleCodexBot(
+    TeleBotCoreMixin,
+    TeleBotCommandsMixin,
+    TeleBotCallbacksMixin,
+    TeleBotResumeUIMixin,
+    TeleBotModelUIMixin,
+    TeleBotPanelUIMixin,
+    TeleBotLiveMixin,
+    TeleBotTurnsMixin,
+    TeleBotApprovalsMixin,
+):
+    pass

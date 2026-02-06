@@ -1,0 +1,9 @@
+from __future__ import annotations
+
+from typing import Any, Protocol
+
+
+class CodexClientPort(Protocol):
+    async def start(self) -> None: ...
+    async def close(self) -> None: ...
+    async def start_turn(self, thread_id: str, text: str, *, model: str | None = None, effort: str | None = None) -> Any: ...

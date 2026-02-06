@@ -2,6 +2,21 @@
 
 Minimal Telegram bot that forwards chat messages to a local `codex app-server` process.
 
+## Project structure
+
+- `bot.py` thin entrypoint (`src.bootstrap.app.run`)
+- `src/bootstrap/app.py` app bootstrap + Telegram handler registration
+- `src/domain/` domain models + constants
+- `src/application/bot/` bot application workflows (core, commands, callbacks, UI, turns, approvals)
+- `src/adapters/codex/` Codex app-server + JSON-RPC transport
+- `src/adapters/telegram/` Telegram adapter composition root
+- `src/adapters/config/` environment-based settings loader
+- `src/adapters/storage/` persistent state store
+- `src/adapters/repo/` git/repo metadata adapter
+- `src/ports/` protocol boundaries (ports)
+- `src/shared/` shared utilities
+- `docs/ARCHITECTURE.md` high-level architecture and data flow
+
 ## Setup
 
 1. Create venv + install deps (using `uv`):
@@ -15,14 +30,15 @@ Minimal Telegram bot that forwards chat messages to a local `codex app-server` p
 3. Ensure Codex CLI is installed and on PATH (or set `CODEX_BIN` to the full path).
 
 4. Run:
-   - `uv run python bot.py`
+   - `uv run bot.py`
 
 ## Commands
 
-- `/panel` show the session panel (buttons for New/Resume/Stop/Status/Rename/Pin)
+- `/panel` show the session panel (buttons for New/Resume/Stop/Status/Model/Rename/Pin)
 - `/new [title]` start a fresh session for this chat
 - `/resume` pick a prior Codex session for this repo (inline picker)
 - `/rename [title]` rename current session
+- `/model [id|default]` select model for this chat (2-step inline flow: model -> thinking level)
 - `/stop` interrupt the active turn
 - `/cancel` cancel an active prompt (search/rename)
 - `/status` show bot + Codex status
