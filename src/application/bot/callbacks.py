@@ -5,7 +5,7 @@ from datetime import datetime
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from src.domain.constants import KNOWN_REASONING_EFFORTS
+from src.domain.constants import KNOWN_REASONING_EFFORTS, PERMISSION_PROFILES
 from src.domain.models import ChatInputState, ResumePickerState
 from src.shared.utils import _truncate
 
@@ -69,6 +69,10 @@ class TeleBotCallbacksMixin:
                 await self._render_model_picker(chat_id, context.bot, reply_to=query.message)
                 return
 
+            if action == "approval":
+                await self._render_approval_picker(chat_id, context.bot, reply_to=query.message)
+                return
+
             if action == "new":
                 title = datetime.now().strftime("%Y-%m-%d %H:%M")
                 async with self._get_lock(chat_id):
@@ -105,6 +109,46 @@ class TeleBotCallbacksMixin:
                     await query.message.reply_text("Stop requested.")
                 except Exception as e:
                     await query.message.reply_text(f"Failed to stop: {e}")
+                return
+
+            return
+
+        if scope == "approval":
+            await query.answer()
+            if query.message is None:
+                return
+
+            if action == "set" and rest:
+                profile_key = ":".join(rest).strip().lower()
+                if profile_key not in PERMISSION_PROFILES:
+                    await query.answer("Unknown profile.", show_alert=True)
+                    return
+                self.set_selected_permission_profile_for_chat(chat_id, profile_key)
+                _key, label, _source = self._permission_profile_status(chat_id)
+                await self._render_approval_picker(chat_id, context.bot, edit_message_id=query.message.message_id)
+                await self._render_panel(chat_id, context.bot)
+                await query.answer(f"Set to {label}")
+                return
+
+            if action == "set_default":
+                self.set_selected_permission_profile_for_chat(chat_id, None)
+                await self._render_approval_picker(chat_id, context.bot, edit_message_id=query.message.message_id)
+                await self._render_panel(chat_id, context.bot)
+                await query.answer("Using default profile")
+                return
+
+            if action == "refresh":
+                await self._render_approval_picker(chat_id, context.bot, edit_message_id=query.message.message_id)
+                return
+
+            if action == "close":
+                try:
+                    await query.message.delete()
+                except Exception:
+                    try:
+                        await query.edit_message_text("Closed.")
+                    except Exception:
+                        pass
                 return
 
             return

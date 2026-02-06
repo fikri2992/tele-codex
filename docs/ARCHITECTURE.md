@@ -27,6 +27,7 @@
     - `core.py`
     - `commands.py`
     - `callbacks.py`
+    - `approval_ui.py`
     - `resume_ui.py`
     - `model_ui.py`
     - `panel_ui.py`
@@ -54,6 +55,7 @@
     - chat -> thread mapping
     - chat model selection
     - chat thinking level selection
+    - chat permission profile selection
     - saved thread titles
     - pinned panel message IDs
 

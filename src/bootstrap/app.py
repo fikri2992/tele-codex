@@ -26,6 +26,7 @@ async def main() -> None:
     app.add_handler(CommandHandler("new", tele_bot.handle_new))
     app.add_handler(CommandHandler("resume", tele_bot.handle_resume))
     app.add_handler(CommandHandler("rename", tele_bot.handle_rename))
+    app.add_handler(CommandHandler("approval", tele_bot.handle_approval))
     app.add_handler(CommandHandler("model", tele_bot.handle_model))
     app.add_handler(CommandHandler("panel", tele_bot.handle_panel))
     app.add_handler(CommandHandler("cancel", tele_bot.handle_cancel))

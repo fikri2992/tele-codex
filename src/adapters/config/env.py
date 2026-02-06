@@ -7,6 +7,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from src.domain.constants import DEFAULT_PERMISSION_PROFILE, PERMISSION_PROFILES
 from src.shared.utils import _parse_bool, _split_csv_ints, _split_csv_paths
 
 
@@ -53,11 +54,8 @@ def _load_settings() -> Settings:
     else:
         codex_cwd = str(Path(codex_cwd).resolve())
 
-    codex_approval_policy = os.environ.get("CODEX_APPROVAL_POLICY", "on-request").strip()
-    if codex_approval_policy not in {"untrusted", "on-failure", "on-request", "never"}:
-        raise SystemExit(
-            "Invalid CODEX_APPROVAL_POLICY. Expected one of: untrusted, on-failure, on-request, never"
-        )
+    default_profile = PERMISSION_PROFILES[DEFAULT_PERMISSION_PROFILE]
+    codex_approval_policy = str(default_profile["approval_policy"])
 
     codex_sandbox_type = os.environ.get("CODEX_SANDBOX_TYPE", "workspaceWrite").strip()
     if codex_sandbox_type not in {"workspaceWrite", "readOnly", "dangerFullAccess", "externalSandbox"}:

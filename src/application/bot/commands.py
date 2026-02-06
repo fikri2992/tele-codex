@@ -5,6 +5,7 @@ from datetime import datetime
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from src.domain.constants import PERMISSION_PROFILES
 from src.domain.models import ChatInputState, ResumePickerState
 from src.shared.utils import _as_clean_str, _truncate
 
@@ -16,10 +17,11 @@ class TeleBotCommandsMixin:
             "/new [title] - start a fresh session\n"
             "/resume - pick a Codex session for this repo\n"
             "/rename [title] - rename current session\n"
+            "/approval [read_only|default|full_access|reset] - set permission profile\n"
             "/model [id|default] - select model + thinking level for this chat\n"
             "/panel - show session panel\n"
             "/thread - show current thread id\n"
-            "/status - show bot + Codex status\n"
+            "/status [full] - show bot + Codex status\n"
             "/stop - interrupt the active turn\n"
             "/cancel - cancel an active prompt\n"
             "/help - show this message"
@@ -116,6 +118,47 @@ class TeleBotCommandsMixin:
 
         await self._render_model_picker(chat_id, context.bot, reply_to=update.effective_message)
 
+    async def handle_approval(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_allowed(update):
+            await update.effective_message.reply_text("Unauthorized.")
+            return
+
+        chat_id = update.effective_chat.id
+        raw = " ".join(context.args).strip().lower() if getattr(context, "args", None) else ""
+        if raw:
+            if raw in {"reset", "clear", "auto"}:
+                self.set_selected_permission_profile_for_chat(chat_id, None)
+                _key, label, source = self._permission_profile_status(chat_id)
+                await update.effective_message.reply_text(f"Permission profile reset: {label} ({source})")
+                await self._render_panel(chat_id, context.bot)
+                return
+
+            alias = {
+                "read": "read_only",
+                "read-only": "read_only",
+                "readonly": "read_only",
+                "read_only": "read_only",
+                "default": "default",
+                "standard": "default",
+                "full": "full_access",
+                "full-access": "full_access",
+                "full_access": "full_access",
+            }
+            choice = alias.get(raw)
+            if choice is None or choice not in PERMISSION_PROFILES:
+                await update.effective_message.reply_text(
+                    "Unknown approval profile.\nUse /approval, /approval read_only, /approval default, /approval full_access."
+                )
+                await self._render_approval_picker(chat_id, context.bot, reply_to=update.effective_message)
+                return
+            self.set_selected_permission_profile_for_chat(chat_id, choice)
+            _key, label, source = self._permission_profile_status(chat_id)
+            await update.effective_message.reply_text(f"Permission profile set: {label} ({source})")
+            await self._render_panel(chat_id, context.bot)
+            return
+
+        await self._render_approval_picker(chat_id, context.bot, reply_to=update.effective_message)
+
     async def handle_thread(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_allowed(update):
             await update.effective_message.reply_text("Unauthorized.")
@@ -180,7 +223,15 @@ class TeleBotCommandsMixin:
             return
 
         chat_id = update.effective_chat.id
-        status_text = await self._build_status_text(chat_id)
+        raw = " ".join(context.args).strip().lower() if getattr(context, "args", None) else ""
+        verbose = False
+        if raw:
+            if raw in {"full", "debug", "verbose", "detailed"}:
+                verbose = True
+            else:
+                await update.effective_message.reply_text("Usage: /status [full]")
+                return
+        status_text = await self._build_status_text(chat_id, verbose=verbose)
         await update.effective_message.reply_text(status_text)
 
     async def handle_stop(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

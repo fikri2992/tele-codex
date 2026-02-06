@@ -26,6 +26,7 @@ Minimal Telegram bot that forwards chat messages to a local `codex app-server` p
 2. Configure env vars (create `.env` or set your shell environment):
    - `TELEGRAM_BOT_TOKEN`
    - `TELEGRAM_ALLOWED_USER_IDS` (recommended for safety)
+   - Permission profile is managed in chat via `/approval` (no `CODEX_APPROVAL_POLICY` env var).
 
 3. Ensure Codex CLI is installed and on PATH (or set `CODEX_BIN` to the full path).
 
@@ -38,9 +39,10 @@ Minimal Telegram bot that forwards chat messages to a local `codex app-server` p
 - `/new [title]` start a fresh session for this chat
 - `/resume` pick a prior Codex session for this repo (inline picker)
 - `/rename [title]` rename current session
+- `/approval [read_only|default|full_access|reset]` set permission profile (sandbox + approvals)
 - `/model [id|default]` select model for this chat (2-step inline flow: model -> thinking level)
 - `/stop` interrupt the active turn
 - `/cancel` cancel an active prompt (search/rename)
-- `/status` show bot + Codex status
+- `/status [full]` show compact status or full diagnostics
 - `/thread` show current thread id (debug)
 - `/help` show help

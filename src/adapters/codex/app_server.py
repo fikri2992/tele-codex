@@ -140,20 +140,28 @@ class CodexAppServer:
         )
         self._loaded_threads.add(thread_id)
 
-    async def start_thread(self, *, model: str | None = None) -> str:
+    async def start_thread(
+        self,
+        *,
+        model: str | None = None,
+        sandbox_type: str | None = None,
+        approval_policy: str | None = None,
+    ) -> str:
+        resolved_approval = approval_policy or self._settings.codex_approval_policy
         params: dict[str, Any] = {
             "cwd": self._settings.codex_cwd,
-            "approvalPolicy": self._settings.codex_approval_policy,
+            "approvalPolicy": resolved_approval,
         }
         if model:
             params["model"] = model
 
+        resolved_sandbox = sandbox_type or self._settings.codex_sandbox_type
         sandbox_mode = {
             "workspaceWrite": "workspace-write",
             "readOnly": "read-only",
             "dangerFullAccess": "danger-full-access",
             "externalSandbox": None,
-        }.get(self._settings.codex_sandbox_type)
+        }.get(resolved_sandbox)
         if sandbox_mode:
             params["sandbox"] = sandbox_mode
 
@@ -162,13 +170,19 @@ class CodexAppServer:
         self._loaded_threads.add(thread_id)
         return thread_id
 
-    def _build_sandbox_policy(self) -> dict[str, Any]:
-        t = self._settings.codex_sandbox_type
+    def _build_sandbox_policy(
+        self,
+        *,
+        sandbox_type: str | None = None,
+        network_access: bool | None = None,
+    ) -> dict[str, Any]:
+        t = sandbox_type or self._settings.codex_sandbox_type
+        network = self._settings.codex_network_access if network_access is None else network_access
         if t == "workspaceWrite":
             return {
                 "type": "workspaceWrite",
                 "writableRoots": self._settings.codex_writable_roots,
-                "networkAccess": self._settings.codex_network_access,
+                "networkAccess": network,
             }
         if t == "readOnly":
             return {"type": "readOnly"}
@@ -177,7 +191,7 @@ class CodexAppServer:
         if t == "externalSandbox":
             return {
                 "type": "externalSandbox",
-                "networkAccess": "enabled" if self._settings.codex_network_access else "restricted",
+                "networkAccess": "enabled" if network else "restricted",
             }
         return {"type": "readOnly"}
 
@@ -188,13 +202,20 @@ class CodexAppServer:
         *,
         model: str | None = None,
         effort: str | None = None,
+        sandbox_type: str | None = None,
+        approval_policy: str | None = None,
+        network_access: bool | None = None,
     ) -> TurnSession:
-        sandbox_policy = self._build_sandbox_policy()
+        sandbox_policy = self._build_sandbox_policy(
+            sandbox_type=sandbox_type,
+            network_access=network_access,
+        )
+        resolved_approval = approval_policy or self._settings.codex_approval_policy
         params: dict[str, Any] = {
             "threadId": thread_id,
             "input": [{"type": "text", "text": text}],
             "cwd": self._settings.codex_cwd,
-            "approvalPolicy": self._settings.codex_approval_policy,
+            "approvalPolicy": resolved_approval,
             "sandboxPolicy": sandbox_policy,
         }
         if model:

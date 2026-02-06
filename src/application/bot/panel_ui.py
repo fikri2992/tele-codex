@@ -1,13 +1,12 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import asyncio
 from typing import Any
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest
-from telegram.ext import ContextTypes
 
-from src.shared.utils import _format_relative_time, _format_unix_ts, _mask_email
+from src.shared.utils import _format_relative_time, _format_unix_ts, _mask_email, _truncate
 
 
 class TeleBotPanelUIMixin:
@@ -23,7 +22,8 @@ class TeleBotPanelUIMixin:
         session_txt = title or "(none)"
 
         model, sandbox, approval, model_source, effort, effort_source = self._turn_config_summary(chat_id)
-        default_model, default_sandbox, default_approval = self._app_default_summary()
+        _perm_key, perm_label, perm_source = self._permission_profile_status(chat_id)
+        default_model, _default_sandbox, _default_approval = self._app_default_summary()
         running = chat_id in self._active_turns
         run_txt = "running" if running else "idle"
 
@@ -36,15 +36,12 @@ class TeleBotPanelUIMixin:
             f"Turn: {run_txt}",
             model_line,
             (f"Thinking: {effort} ({effort_source})" if effort else f"Thinking: default ({effort_source})"),
+            f"Permissions: {perm_label} ({perm_source})",
             f"Sandbox: {sandbox}",
             f"Approvals: {approval}",
         ]
-        if default_model or default_sandbox or default_approval:
-            fallback_model = default_model or "(default)"
-            fallback_sandbox = default_sandbox or "(default)"
-            fallback_approval = default_approval or "(default)"
-            if (fallback_model, fallback_sandbox, fallback_approval) != (model, sandbox, approval):
-                lines.append(f"Defaults: {fallback_model} | {fallback_sandbox} | {fallback_approval}")
+        if default_model and default_model != model:
+            lines.append(f"Model default: {default_model}")
         return "\n".join(lines)
 
     def _panel_markup(self) -> InlineKeyboardMarkup:
@@ -56,6 +53,7 @@ class TeleBotPanelUIMixin:
             ],
             [
                 InlineKeyboardButton("Status", callback_data="u:panel:status"),
+                InlineKeyboardButton("Approval", callback_data="u:panel:approval"),
                 InlineKeyboardButton("Model", callback_data="u:panel:model"),
             ],
             [
@@ -101,8 +99,49 @@ class TeleBotPanelUIMixin:
             msg = await bot.send_message(chat_id=chat_id, text=text, reply_markup=markup)
         self.set_panel_message_id(chat_id, msg.message_id)
 
-    async def _build_status_text(self, chat_id: int) -> str:
+    def _compact_thread_id(self, thread_id: str | None) -> str:
+        if not thread_id:
+            return "(none)"
+        if len(thread_id) <= 24:
+            return thread_id
+        return f"{thread_id[:10]}...{thread_id[-8:]}"
+
+    def _compact_path(self, path: str, *, max_len: int = 64) -> str:
+        clean = path.strip()
+        if len(clean) <= max_len:
+            return clean
+        tail_len = max(16, max_len - 3)
+        return "..." + clean[-tail_len:]
+
+    def _compact_rate_window(self, label: str, window: dict[str, Any] | None) -> str | None:
+        if not isinstance(window, dict):
+            return None
+        used = window.get("usedPercent")
+        resets_at = window.get("resetsAt")
+
+        parts: list[str] = []
+        if used is not None:
+            parts.append(f"{used}%")
+        if isinstance(resets_at, int):
+            parts.append(f"reset {_format_unix_ts(resets_at)}")
+        if not parts:
+            return None
+        return f"{label} {' '.join(parts)}"
+
+    async def _build_status_text(self, chat_id: int, *, verbose: bool = False) -> str:
         thread_id = self.get_thread_for_chat(chat_id)
+        title = None
+        if thread_id:
+            title = self.get_thread_title(thread_id)
+            if not title:
+                cached = self._thread_cache.get(thread_id)
+                if isinstance(cached, dict):
+                    title = self._thread_display_title(cached)
+
+        session_txt = title or "(none)"
+        thread_label = "Untitled session" if thread_id and session_txt == "(none)" else session_txt
+        thread_label = _truncate(thread_label, 56)
+        turn_txt = "running" if chat_id in self._active_turns else "idle"
 
         config_task = asyncio.create_task(
             asyncio.wait_for(self._refresh_app_config(force=False, max_age_s=0.0), timeout=4.0)
@@ -115,57 +154,30 @@ class TeleBotPanelUIMixin:
             config_task, account_task, rate_task, return_exceptions=True
         )
 
-        lines: list[str] = ["Tele-Codex status"]
-
         pid = self._codex.process_pid()
         running = self._codex.process_is_running()
         codex_line = f"Codex: {'running' if running else 'not running'}"
         if pid is not None:
             codex_line += f" (pid {pid})"
-        lines.append(codex_line)
 
         turn_model, turn_sandbox, turn_approval, model_source, turn_effort, effort_source = self._turn_config_summary(chat_id)
+        _perm_key, perm_label, perm_source = self._permission_profile_status(chat_id)
         default_model, default_sandbox, default_approval = self._app_default_summary()
+        thinking_value = turn_effort if turn_effort else "default"
 
-        lines.append(f"Repo: {self._repo.name}")
-        lines.append(f"Turn config: model={turn_model}, sandbox={turn_sandbox}, approvals={turn_approval}")
-        lines.append(f"Turn model source: {model_source}")
-        lines.append(
-            f"Turn thinking: {(turn_effort if turn_effort else 'default')} ({effort_source})"
-        )
-        lines.append(f"CWD: {self._settings.codex_cwd}")
-
-        if self._settings.codex_sandbox_type == "workspaceWrite":
-            roots = self._settings.codex_writable_roots
-            roots_summary = roots[0] if roots else "(none)"
-            if len(roots) > 1:
-                roots_summary += f" (+{len(roots) - 1})"
-            lines.append(f"Workspace write: net={self._settings.codex_network_access}, roots={roots_summary}")
-        elif self._settings.codex_sandbox_type == "externalSandbox":
-            net = "enabled" if self._settings.codex_network_access else "restricted"
-            lines.append(f"External sandbox net: {net}")
-
-        if default_model or default_sandbox or default_approval:
-            d_model = default_model or "(default)"
-            d_sandbox = default_sandbox or "(default)"
-            d_approval = default_approval or "(default)"
-            lines.append(f"App defaults: model={d_model}, sandbox={d_sandbox}, approvals={d_approval}")
-        elif isinstance(config_res, Exception):
-            lines.append(f"App defaults: unavailable ({type(config_res).__name__})")
-
-        lines.append(f"Chat thread: {thread_id or '(none)'}")
-        lines.append(
-            f"Active turns: {self._codex.active_turns_count()} | Pending approvals: {len(self._pending_approvals)}"
-        )
-
-        # Auth / rate limits
+        auth_line = "Auth: unavailable"
+        auth_verbose_line = auth_line
         if isinstance(account_res, Exception):
-            lines.append(f"Auth: error ({type(account_res).__name__}: {account_res})")
+            auth_line = f"Auth: error ({type(account_res).__name__})"
+            auth_verbose_line = f"Auth: error ({type(account_res).__name__}: {account_res})"
         else:
             requires = account_res.get("requiresOpenaiAuth")
             account = account_res.get("account")
             if account is None:
-                lines.append(f"Auth: none (requiresOpenaiAuth={requires})")
+                auth_line = "Auth: none"
+                if requires is not None:
+                    auth_line += f" | requiresOpenaiAuth={requires}"
+                auth_verbose_line = auth_line
             elif isinstance(account, dict):
                 acc_type = str(account.get("type") or "unknown")
                 details: list[str] = []
@@ -176,26 +188,30 @@ class TeleBotPanelUIMixin:
                     plan = account.get("planType")
                     if isinstance(plan, str) and plan:
                         details.append(f"plan={plan}")
-                lines.append(
-                    "Auth: "
-                    + acc_type
-                    + (f" ({', '.join(details)})" if details else "")
-                    + (f" | requiresOpenaiAuth={requires}" if requires is not None else "")
-                )
+                auth_line = "Auth: " + acc_type + (f" ({', '.join(details)})" if details else "")
+                auth_verbose_line = auth_line + (f" | requiresOpenaiAuth={requires}" if requires is not None else "")
             else:
-                lines.append(f"Auth: {account} (requiresOpenaiAuth={requires})")
+                auth_line = f"Auth: {account}"
+                auth_verbose_line = f"Auth: {account} (requiresOpenaiAuth={requires})"
+
+        plan_line: str | None = None
+        credits_line: str | None = None
+        limits_compact_lines: list[str] = ["unavailable"]
+        limits_verbose_lines: list[str] = ["Rate limits: unavailable"]
 
         if isinstance(rate_res, Exception):
-            lines.append(f"Rate limits: error ({type(rate_res).__name__}: {rate_res})")
+            limits_compact_lines = [f"error ({type(rate_res).__name__})"]
+            limits_verbose_lines = [f"Rate limits: error ({type(rate_res).__name__}: {rate_res})"]
         else:
             snapshot = rate_res.get("rateLimits") if isinstance(rate_res, dict) else None
-            if not isinstance(snapshot, dict):
-                lines.append("Rate limits: unavailable")
-            else:
+            if isinstance(snapshot, dict):
+                limits_verbose_lines = []
+
                 plan = snapshot.get("planType")
                 credits = snapshot.get("credits")
                 if isinstance(plan, str) and plan:
-                    lines.append(f"Plan: {plan}")
+                    plan_line = f"Plan: {plan}"
+                    limits_verbose_lines.append(plan_line)
                 if isinstance(credits, dict):
                     bal = credits.get("balance")
                     has_credits = credits.get("hasCredits")
@@ -208,12 +224,19 @@ class TeleBotPanelUIMixin:
                     if isinstance(bal, str) and bal:
                         credit_bits.append(f"balance={bal}")
                     if credit_bits:
-                        lines.append("Credits: " + ", ".join(credit_bits))
+                        credits_line = "Credits: " + ", ".join(credit_bits)
+                        limits_verbose_lines.append(credits_line)
 
+                compact_windows: list[str] = []
                 for label in ("primary", "secondary"):
                     window = snapshot.get(label)
                     if not isinstance(window, dict):
                         continue
+
+                    compact_window = self._compact_rate_window(label.title(), window)
+                    if compact_window:
+                        compact_windows.append(compact_window)
+
                     used = window.get("usedPercent")
                     resets_at = window.get("resetsAt")
                     duration = window.get("windowDurationMins")
@@ -222,12 +245,104 @@ class TeleBotPanelUIMixin:
                         parts.append(f"{used}% used")
                     if duration is not None:
                         parts.append(f"window={duration}m")
-                    if resets_at is not None:
-                        rel = _format_relative_time(resets_at if isinstance(resets_at, int) else None)
-                        reset_txt = _format_unix_ts(resets_at if isinstance(resets_at, int) else None)
+                    if isinstance(resets_at, int):
+                        rel = _format_relative_time(resets_at)
+                        reset_txt = _format_unix_ts(resets_at)
                         parts.append(f"resets={reset_txt}" + (f" ({rel})" if rel else ""))
                     if parts:
-                        lines.append(f"{label.title()}: " + ", ".join(parts))
+                        limits_verbose_lines.append(f"{label.title()}: " + ", ".join(parts))
+
+                if compact_windows:
+                    limits_compact_lines = compact_windows
+                elif not limits_verbose_lines:
+                    limits_compact_lines = ["unavailable"]
+                    limits_verbose_lines = ["Rate limits: unavailable"]
+
+        if not verbose:
+            lines: list[str] = [
+                "Tele-Codex status",
+                "",
+                "Session",
+                f"Name: {thread_label}",
+                f"ID: {self._compact_thread_id(thread_id)}",
+                f"State: {turn_txt} | turns={self._codex.active_turns_count()} | approvals={len(self._pending_approvals)}",
+                codex_line,
+                "",
+                "Config",
+                f"Model: {turn_model}",
+                f"Thinking: {thinking_value}",
+                f"Permissions: {perm_label} ({perm_source})",
+                f"Sandbox: {turn_sandbox}",
+                f"Approvals: {turn_approval}",
+                "",
+                "Account",
+                auth_line,
+            ]
+            if plan_line and "plan=" not in auth_line:
+                lines.append(plan_line)
+            lines.append("")
+            lines.append("Limits")
+            lines.extend(limits_compact_lines)
+            lines.append("Tip: /status full for detailed diagnostics.")
+            return "\n".join(lines)
+
+        lines = [
+            "Tele-Codex status (full)",
+            "",
+            "Session",
+            f"Repo: {self._repo.name}",
+            f"Session: {session_txt}",
+            f"Turn: {turn_txt}",
+            f"Thread ID: {thread_id or '(none)'}",
+            f"Thread label: {_truncate(thread_label, 160)}",
+            "",
+            "Turn config",
+            f"Model: {turn_model} ({model_source})",
+            f"Thinking: {thinking_value} ({effort_source})",
+            f"Permissions: {perm_label} ({perm_source})",
+            f"Sandbox: {turn_sandbox}",
+            f"Approvals: {turn_approval}",
+        ]
+
+        if default_model or default_sandbox or default_approval:
+            d_model = default_model or "(default)"
+            d_sandbox = default_sandbox or "(default)"
+            d_approval = default_approval or "(default)"
+            lines.append(f"App defaults: model={d_model}, sandbox={d_sandbox}, approvals={d_approval}")
+        elif isinstance(config_res, Exception):
+            lines.append(f"App defaults: unavailable ({type(config_res).__name__})")
+
+        lines.extend(
+            [
+                "",
+                "Runtime",
+                codex_line,
+                f"CWD: {self._settings.codex_cwd}",
+                f"CWD (compact): {self._compact_path(self._settings.codex_cwd)}",
+            ]
+        )
+
+        if self._settings.codex_sandbox_type == "workspaceWrite":
+            roots = self._settings.codex_writable_roots
+            roots_summary = roots[0] if roots else "(none)"
+            if len(roots) > 1:
+                roots_summary += f" (+{len(roots) - 1})"
+            lines.append(f"Workspace write: net={self._settings.codex_network_access}, roots={roots_summary}")
+        elif self._settings.codex_sandbox_type == "externalSandbox":
+            net = "enabled" if self._settings.codex_network_access else "restricted"
+            lines.append(f"External sandbox net: {net}")
+
+        lines.extend(
+            [
+                f"Active turns: {self._codex.active_turns_count()}",
+                f"Pending approvals: {len(self._pending_approvals)}",
+                "",
+                "Account",
+                auth_verbose_line,
+                "",
+                "Rate limits",
+            ]
+        )
+        lines.extend(limits_verbose_lines)
 
         return "\n".join(lines)
-

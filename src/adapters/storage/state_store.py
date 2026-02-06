@@ -13,6 +13,7 @@ def _load_state() -> dict[str, Any]:
             "chat_threads": {},
             "chat_models": {},
             "chat_efforts": {},
+            "chat_permissions": {},
             "thread_titles": {},
             "chat_panels": {},
         }
@@ -26,6 +27,7 @@ def _load_state() -> dict[str, Any]:
         raw.setdefault("chat_threads", {})
         raw.setdefault("chat_models", {})
         raw.setdefault("chat_efforts", {})
+        raw.setdefault("chat_permissions", {})
         raw.setdefault("thread_titles", {})
         raw.setdefault("chat_panels", {})
         return raw

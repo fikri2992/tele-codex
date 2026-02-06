@@ -4,10 +4,11 @@ import asyncio
 import time
 
 from telegram import Update
-from telegram.constants import ChatAction
+from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from src.adapters.telegram.formatting import _markdown_to_telegram_html
 from src.domain.models import ChatInputState
 from src.shared.utils import _chunk_text, _truncate
 
@@ -72,11 +73,17 @@ class TeleBotTurnsMixin:
                     if supported and selected_effort not in supported:
                         self.set_selected_effort_for_chat(chat_id, None)
                         selected_effort = None
+                permission_profile = self._effective_permission_profile(chat_id)
+                sandbox_type = permission_profile.get("sandbox_type")
+                sandbox_override = sandbox_type if isinstance(sandbox_type, str) else None
                 session = await self._codex.start_turn(
                     thread_id,
                     text,
                     model=self.get_selected_model_for_chat(chat_id),
                     effort=selected_effort,
+                    sandbox_type=sandbox_override,
+                    approval_policy=self._effective_approval_policy_for_chat(chat_id),
+                    network_access=self._effective_network_access_for_chat(chat_id),
                 )
             except Exception as e:
                 await placeholder.edit_text(f"Failed to start turn: {e}")
@@ -165,12 +172,30 @@ class TeleBotTurnsMixin:
                     final_text = "(No response.)"
 
                 chunks = _chunk_text(final_text)
+                html_chunks = [_markdown_to_telegram_html(chunk) for chunk in chunks]
                 try:
-                    await placeholder.edit_text(chunks[0])
+                    await placeholder.edit_text(
+                        html_chunks[0],
+                        parse_mode=ParseMode.HTML,
+                        disable_web_page_preview=True,
+                    )
                 except Exception:
-                    await message.reply_text(chunks[0])
-                for chunk in chunks[1:]:
-                    await message.reply_text(chunk)
+                    try:
+                        await placeholder.edit_text(chunks[0])
+                    except Exception:
+                        await message.reply_text(chunks[0])
+
+                for idx in range(1, len(chunks)):
+                    html_chunk = html_chunks[idx]
+                    plain_chunk = chunks[idx]
+                    try:
+                        await message.reply_text(
+                            html_chunk,
+                            parse_mode=ParseMode.HTML,
+                            disable_web_page_preview=True,
+                        )
+                    except Exception:
+                        await message.reply_text(plain_chunk)
             finally:
                 typing_stop.set()
                 typing_task.cancel()

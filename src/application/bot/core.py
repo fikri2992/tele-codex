@@ -11,33 +11,27 @@ from src.adapters.codex.app_server import CodexAppServer
 from src.adapters.config.env import Settings
 from src.adapters.repo.git_repo import _detect_repo_info
 from src.adapters.storage.state_store import _load_state, _save_state
-from src.domain.constants import DEFAULT_THREAD_SOURCE_KINDS
+from src.domain.constants import DEFAULT_PERMISSION_PROFILE, DEFAULT_THREAD_SOURCE_KINDS, PERMISSION_PROFILES
 from src.domain.models import ChatInputState, PendingApproval, ResumePickerState
 from src.shared.utils import _as_clean_str, _as_int, _is_path_under, _normalize_git_origin
-
-
 class TeleBotCoreMixin:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
         self._state = _load_state()
         self._codex = CodexAppServer(settings)
         self._repo = _detect_repo_info(settings.codex_cwd)
-
         self._pending_approvals: dict[str, PendingApproval] = {}
         self._chat_locks: dict[int, asyncio.Lock] = {}
         self._active_turns: dict[int, tuple[str, str]] = {}
-
         self._thread_cache: dict[str, dict[str, Any]] = {}
         self._resume_picker: dict[int, ResumePickerState] = {}
         self._chat_input: dict[int, ChatInputState] = {}
-
         self._app_config_cache: dict[str, Any] | None = None
         self._app_config_fetched_at = 0.0
         self._app_config_lock = asyncio.Lock()
         self._models_cache: list[dict[str, Any]] = []
         self._models_fetched_at = 0.0
         self._models_lock = asyncio.Lock()
-
         self._codex.set_approval_prompter(self._prompt_approval)
 
     async def start(self) -> None:
@@ -122,13 +116,75 @@ class TeleBotCoreMixin:
             efforts[key] = clean.lower()
         _save_state(self._state)
 
-    def _settings_sandbox_mode(self) -> str:
+    def get_selected_permission_profile_for_chat(self, chat_id: int) -> str | None:
+        profiles = self._state.get("chat_permissions") or {}
+        raw = _as_clean_str(profiles.get(str(chat_id)))
+        if raw is None:
+            return None
+        if raw not in PERMISSION_PROFILES:
+            return None
+        return raw
+
+    def set_selected_permission_profile_for_chat(self, chat_id: int, profile: str | None) -> None:
+        profiles = self._state.setdefault("chat_permissions", {})
+        key = str(chat_id)
+        clean = _as_clean_str(profile)
+        if clean is None:
+            profiles.pop(key, None)
+            _save_state(self._state)
+            return
+        if clean not in PERMISSION_PROFILES:
+            return
+        profiles[key] = clean
+        _save_state(self._state)
+
+    def _effective_permission_profile_key(self, chat_id: int) -> str:
+        selected = self.get_selected_permission_profile_for_chat(chat_id)
+        if selected:
+            return selected
+        return DEFAULT_PERMISSION_PROFILE
+
+    def _effective_permission_profile(self, chat_id: int) -> dict[str, Any]:
+        key = self._effective_permission_profile_key(chat_id)
+        value = PERMISSION_PROFILES.get(key)
+        if isinstance(value, dict):
+            return value
+        return PERMISSION_PROFILES[DEFAULT_PERMISSION_PROFILE]
+
+    def _permission_profile_status(self, chat_id: int) -> tuple[str, str, str]:
+        key = self._effective_permission_profile_key(chat_id)
+        selected = self.get_selected_permission_profile_for_chat(chat_id)
+        profile = self._effective_permission_profile(chat_id)
+        label = _as_clean_str(profile.get("label")) or key
+        source = "selected" if selected else "default"
+        return (key, label, source)
+
+    def _sandbox_label_from_type(self, sandbox_type: str | None) -> str:
         return {
             "workspaceWrite": "workspace-write",
             "readOnly": "read-only",
             "dangerFullAccess": "danger-full-access",
             "externalSandbox": "external-sandbox",
-        }.get(self._settings.codex_sandbox_type, self._settings.codex_sandbox_type)
+        }.get(_as_clean_str(sandbox_type) or "", _as_clean_str(sandbox_type) or "read-only")
+
+    def _effective_sandbox_mode_for_chat(self, chat_id: int) -> str:
+        profile = self._effective_permission_profile(chat_id)
+        sandbox_type = _as_clean_str(profile.get("sandbox_type")) or self._settings.codex_sandbox_type
+        return self._sandbox_label_from_type(sandbox_type)
+
+    def _effective_approval_policy_for_chat(self, chat_id: int) -> str:
+        profile = self._effective_permission_profile(chat_id)
+        approval = _as_clean_str(profile.get("approval_policy"))
+        if approval:
+            return approval
+        return self._settings.codex_approval_policy or "never"
+
+    def _effective_network_access_for_chat(self, chat_id: int) -> bool:
+        profile = self._effective_permission_profile(chat_id)
+        value = profile.get("network_access")
+        if isinstance(value, bool):
+            return value
+        return self._settings.codex_network_access
 
     async def _refresh_app_config(self, *, force: bool = False, max_age_s: float = 60.0) -> dict[str, Any] | None:
         now = time.monotonic()
@@ -211,8 +267,8 @@ class TeleBotCoreMixin:
         else:
             model = "(default)"
             model_source = "provider default"
-        sandbox = self._settings_sandbox_mode()
-        approval = self._settings.codex_approval_policy or default_approval or "on-request"
+        sandbox = self._effective_sandbox_mode_for_chat(chat_id)
+        approval = self._effective_approval_policy_for_chat(chat_id) or default_approval or "never"
         effort, effort_source = self._effective_effort_summary(chat_id, selected_model or default_model)
         return (model, sandbox, approval, model_source, effort, effort_source)
 
@@ -395,7 +451,14 @@ class TeleBotCoreMixin:
         return filtered
 
     async def new_thread_for_chat(self, chat_id: int) -> str:
-        thread_id = await self._codex.start_thread(model=self.get_selected_model_for_chat(chat_id))
+        profile = self._effective_permission_profile(chat_id)
+        sandbox_type = _as_clean_str(profile.get("sandbox_type")) or self._settings.codex_sandbox_type
+        approval_policy = self._effective_approval_policy_for_chat(chat_id)
+        thread_id = await self._codex.start_thread(
+            model=self.get_selected_model_for_chat(chat_id),
+            sandbox_type=sandbox_type,
+            approval_policy=approval_policy,
+        )
         self.set_thread_for_chat(chat_id, thread_id)
         return thread_id
 

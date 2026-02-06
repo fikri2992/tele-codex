@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from src.application.bot.approval_ui import TeleBotApprovalUIMixin
 from src.application.bot.approvals import TeleBotApprovalsMixin
 from src.application.bot.callbacks import TeleBotCallbacksMixin
 from src.application.bot.commands import TeleBotCommandsMixin
@@ -15,6 +16,7 @@ class TeleCodexBot(
     TeleBotCoreMixin,
     TeleBotCommandsMixin,
     TeleBotCallbacksMixin,
+    TeleBotApprovalUIMixin,
     TeleBotResumeUIMixin,
     TeleBotModelUIMixin,
     TeleBotPanelUIMixin,
