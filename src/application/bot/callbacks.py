@@ -6,7 +6,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from src.domain.constants import KNOWN_REASONING_EFFORTS, PERMISSION_PROFILES
-from src.domain.models import ChatInputState, ResumePickerState
+from src.domain.models import ChatInputState, QueuedTurn, ResumePickerState
 from src.shared.utils import _truncate
 
 
@@ -46,7 +46,7 @@ class TeleBotCallbacksMixin:
                 return
 
             if action == "queue":
-                await query.message.reply_text(self._build_queue_summary(chat_id))
+                await self._render_queue_manager(chat_id, context.bot, reply_to=query.message)
                 return
 
             if action == "pin":
@@ -113,6 +113,125 @@ class TeleBotCallbacksMixin:
                     await query.message.reply_text("Stop requested.")
                 except Exception as e:
                     await query.message.reply_text(f"Failed to stop: {e}")
+                return
+
+            return
+
+        if scope == "queue":
+            if query.message is None:
+                return
+
+            if action == "refresh":
+                await query.answer()
+                await self._render_queue_manager(chat_id, context.bot, edit_message_id=query.message.message_id)
+                return
+
+            if action == "run":
+                if chat_id in self._active_turns:
+                    await query.answer("A turn is already running.", show_alert=True)
+                elif self._queued_turn_count(chat_id) == 0:
+                    await query.answer("Queue is empty.", show_alert=True)
+                else:
+                    worker = self._queue_workers.get(chat_id)
+                    if worker is None or worker.done():
+                        self._queue_workers[chat_id] = self._create_queue_worker(chat_id, context.bot)
+                    await query.answer("Started next queued item.")
+                await self._render_queue_manager(chat_id, context.bot, edit_message_id=query.message.message_id)
+                await self._render_panel(chat_id, context.bot)
+                return
+
+            if action == "drop":
+                dropped = self._dequeue_turn(chat_id)
+                if dropped is None:
+                    await query.answer("Queue is empty.", show_alert=True)
+                else:
+                    await query.answer("Dropped next queued item.")
+                await self._render_queue_manager(chat_id, context.bot, edit_message_id=query.message.message_id)
+                await self._render_panel(chat_id, context.bot)
+                return
+
+            if action == "clear":
+                pending = self._queued_turn_count(chat_id)
+                self._queued_turns.pop(chat_id, None)
+                await query.answer(f"Cleared {pending} queued item(s).")
+                await self._render_queue_manager(chat_id, context.bot, edit_message_id=query.message.message_id)
+                await self._render_panel(chat_id, context.bot)
+                return
+
+            if action == "close":
+                await query.answer()
+                try:
+                    await query.message.delete()
+                except Exception:
+                    try:
+                        await query.edit_message_text("Closed.")
+                    except Exception:
+                        pass
+                return
+
+            return
+
+        if scope == "error":
+            if query.message is None:
+                return
+
+            if action == "close":
+                await query.answer()
+                try:
+                    await query.message.delete()
+                except Exception:
+                    try:
+                        await query.edit_message_text("Closed.")
+                    except Exception:
+                        pass
+                return
+
+            if not rest:
+                await query.answer("Missing retry token.", show_alert=True)
+                return
+            token = ":".join(rest).strip()
+            entry = self._peek_retry_item(token)
+            if entry is None:
+                await query.answer("Retry token expired.", show_alert=True)
+                return
+            if entry.get("chat_id") != chat_id:
+                await query.answer("This retry token belongs to another chat.", show_alert=True)
+                return
+
+            if action == "detail":
+                await query.answer("Details sent.")
+                detail = str(entry.get("error") or "Unknown error")
+                await query.message.reply_text(f"Error details:\n{_truncate(detail, 1500)}")
+                return
+
+            if action == "retry":
+                consumed = self._pop_retry_item(token)
+                if consumed is None:
+                    await query.answer("Retry token expired.", show_alert=True)
+                    return
+                item = consumed.get("item")
+                if not isinstance(item, QueuedTurn):
+                    await query.answer("Retry payload unavailable.", show_alert=True)
+                    return
+                queue_pos = self._enqueue_turn(
+                    chat_id,
+                    text=item.text,
+                    kind=item.kind,
+                    input_items=item.input_items,
+                    review_target=item.review_target,
+                    reply_to_message_id=item.reply_to_message_id,
+                    front=True,
+                )
+                worker = self._queue_workers.get(chat_id)
+                if worker is None or worker.done():
+                    self._queue_workers[chat_id] = self._create_queue_worker(chat_id, context.bot)
+                await query.answer("Retry queued.")
+                await query.message.reply_text(f"Retry queued (#{queue_pos}).", disable_notification=True)
+                await self._render_panel(chat_id, context.bot)
+                try:
+                    await query.message.delete()
+                except Exception:
+                    pass
                 return
 
             return

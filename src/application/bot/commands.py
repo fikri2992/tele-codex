@@ -19,8 +19,9 @@ class TeleBotCommandsMixin:
             "/rename [title] - rename current session\n"
             "/approval [read_only|default|full_access|reset] - set permission profile\n"
             "/model [id|default] - select model + thinking level for this chat\n"
-            "/queue - show queued messages for this chat\n"
+            "/queue - show queued messages/reviews/commits for this chat\n"
             "/review [branch <name>|commit <sha>|custom <instructions>] - run code review\n"
+            "/commit [instructions] - commit current changes with fast model profile\n"
             "/panel - show session panel\n"
             "/thread - show current thread id\n"
             "/status [full] - show bot + Codex status\n"
@@ -235,6 +236,37 @@ class TeleBotCommandsMixin:
         if worker_running:
             await update.effective_message.reply_text(
                 f"Review queued (#{queue_pos}): {label}",
+                disable_notification=True,
+            )
+        else:
+            self._queue_workers[chat_id] = self._create_queue_worker(chat_id, context.bot)
+
+        try:
+            await self._render_panel(chat_id, context.bot)
+        except Exception:
+            pass
+
+    async def handle_commit(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_allowed(update):
+            await update.effective_message.reply_text("Unauthorized.")
+            return
+
+        chat_id = update.effective_chat.id
+        raw_instruction = " ".join(context.args).strip() if getattr(context, "args", None) else ""
+        instruction = " ".join(raw_instruction.split())
+        label = _truncate(instruction, 72) if instruction else "current changes"
+
+        queue_pos = self._enqueue_turn(
+            chat_id,
+            text=instruction or None,
+            kind="commit",
+            reply_to_message_id=update.effective_message.message_id,
+        )
+        worker = self._queue_workers.get(chat_id)
+        worker_running = worker is not None and not worker.done()
+        if worker_running:
+            await update.effective_message.reply_text(
+                f"Commit queued (#{queue_pos}): {label}",
                 disable_notification=True,
             )
         else:

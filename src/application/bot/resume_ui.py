@@ -105,11 +105,15 @@ class TeleBotResumeUIMixin:
         else:
             for idx, t in enumerate(page_threads, start=start + 1):
                 title = self._thread_display_title(t)
+                tid = t.get("id")
+                subtitle = self.get_thread_subtitle(tid) if isinstance(tid, str) else None
                 updated_at = t.get("updatedAt")
                 updated_ts = _as_int(updated_at)
                 rel = _format_relative_time(updated_ts) if updated_ts else ""
                 git_short = self._thread_git_short(t)
                 bits = [f"{idx}. {title}"]
+                if subtitle:
+                    bits.append(_truncate(subtitle, 36))
                 if rel:
                     bits.append(rel)
                 if git_short:
@@ -122,10 +126,13 @@ class TeleBotResumeUIMixin:
             if not isinstance(tid, str):
                 continue
             title = _truncate(self._thread_display_title(t), 48)
+            subtitle = self.get_thread_subtitle(tid)
             updated_at = t.get("updatedAt")
             updated_ts = _as_int(updated_at)
             rel = _format_relative_time(updated_ts) if updated_ts else ""
             label = title
+            if subtitle:
+                label = _truncate(f"{label} - {subtitle}", 60)
             if rel:
                 label = _truncate(f"{label} ({rel})", 60)
             keyboard.append([InlineKeyboardButton(label, callback_data=f"u:resume:select:{tid}")])

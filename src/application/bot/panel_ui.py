@@ -19,13 +19,13 @@ class TeleBotPanelUIMixin:
                 cached = self._thread_cache.get(thread_id)
                 if isinstance(cached, dict):
                     title = self._thread_display_title(cached)
+        subtitle = self.get_thread_subtitle(thread_id) if thread_id else None
         session_txt = title or "(none)"
 
         model, sandbox, approval, model_source, effort, effort_source = self._turn_config_summary(chat_id)
         _perm_key, perm_label, perm_source = self._permission_profile_status(chat_id)
         default_model, _default_sandbox, _default_approval = self._app_default_summary()
-        running = chat_id in self._active_turns
-        run_txt = "running" if running else "idle"
+        mode_txt = self._mode_badge(chat_id)
 
         model_line = f"Model: {model} ({model_source})"
 
@@ -33,7 +33,8 @@ class TeleBotPanelUIMixin:
             "Tele-Codex",
             f"Repo: {self._repo.name}",
             f"Session: {session_txt}",
-            f"Turn: {run_txt}",
+            (f"Context: {subtitle}" if subtitle else "Context: (none)"),
+            f"Mode: {mode_txt}",
             f"Queue: {self._queued_turn_count(chat_id)}",
             model_line,
             (f"Thinking: {effort} ({effort_source})" if effort else f"Thinking: default ({effort_source})"),
@@ -154,6 +155,7 @@ class TeleBotPanelUIMixin:
         thread_label = "Untitled session" if thread_id and session_txt == "(none)" else session_txt
         thread_label = _truncate(thread_label, 56)
         turn_txt = "running" if chat_id in self._active_turns else "idle"
+        mode_txt = self._mode_badge(chat_id)
 
         config_task = asyncio.create_task(
             asyncio.wait_for(self._refresh_app_config(force=False, max_age_s=0.0), timeout=4.0)
@@ -277,7 +279,7 @@ class TeleBotPanelUIMixin:
                 "Session",
                 f"Name: {thread_label}",
                 f"ID: {self._compact_thread_id(thread_id)}",
-                f"State: {turn_txt} | turns={self._codex.active_turns_count()} | approvals={len(self._pending_approvals)}",
+                f"State: {turn_txt} | mode={mode_txt} | turns={self._codex.active_turns_count()} | approvals={len(self._pending_approvals)}",
                 codex_line,
                 f"Queue: {self._queued_turn_count(chat_id)}",
                 "",
@@ -306,6 +308,7 @@ class TeleBotPanelUIMixin:
             f"Repo: {self._repo.name}",
             f"Session: {session_txt}",
             f"Turn: {turn_txt}",
+            f"Mode: {mode_txt}",
             f"Thread ID: {thread_id or '(none)'}",
             f"Thread label: {_truncate(thread_label, 160)}",
             "",

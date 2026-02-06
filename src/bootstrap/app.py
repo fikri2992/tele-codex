@@ -25,6 +25,7 @@ def _bot_command_catalog() -> list[BotCommand]:
         BotCommand("model", "Select model and thinking"),
         BotCommand("queue", "Show queued turns"),
         BotCommand("review", "Run code review"),
+        BotCommand("commit", "Commit current changes"),
         BotCommand("panel", "Show session panel"),
         BotCommand("thread", "Show current thread id"),
         BotCommand("status", "Show bot and Codex status"),
@@ -49,6 +50,7 @@ async def main() -> None:
     app.add_handler(CommandHandler("model", tele_bot.handle_model))
     app.add_handler(CommandHandler("queue", tele_bot.handle_queue))
     app.add_handler(CommandHandler("review", tele_bot.handle_review))
+    app.add_handler(CommandHandler("commit", tele_bot.handle_commit))
     app.add_handler(CommandHandler("panel", tele_bot.handle_panel))
     app.add_handler(CommandHandler("cancel", tele_bot.handle_cancel))
     app.add_handler(CommandHandler("thread", tele_bot.handle_thread))

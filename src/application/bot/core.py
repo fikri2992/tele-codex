@@ -12,7 +12,7 @@ from src.adapters.config.env import Settings
 from src.adapters.repo.git_repo import _detect_repo_info
 from src.adapters.storage.state_store import _load_state, _save_state
 from src.domain.constants import DEFAULT_PERMISSION_PROFILE, DEFAULT_THREAD_SOURCE_KINDS, PERMISSION_PROFILES
-from src.domain.models import ChatInputState, PendingApproval, QueuedTurn, ResumePickerState
+from src.domain.models import ChatInputState, PendingApproval, ResumePickerState
 from src.shared.utils import _as_clean_str, _as_int, _is_path_under, _normalize_git_origin
 
 

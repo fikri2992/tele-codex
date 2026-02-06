@@ -11,7 +11,10 @@ from telegram.ext import ContextTypes
 
 from src.adapters.telegram.formatting import _markdown_to_telegram_html
 from src.domain.models import QueuedTurn
-from src.shared.utils import _chunk_text, _truncate
+from src.shared.utils import _as_clean_str, _chunk_text, _truncate
+
+COMMIT_FAST_MODEL = "gpt-5.1-codex-mini"
+COMMIT_FAST_EFFORT = "medium"
 
 
 class TeleBotTurnsMixin:
@@ -31,6 +34,7 @@ class TeleBotTurnsMixin:
         kind: str = "message",
         input_items: list[dict[str, Any]] | None = None,
         review_target: dict[str, Any] | None = None,
+        front: bool = False,
     ) -> int:
         queue = self._queued_turns.setdefault(chat_id, [])
         item = QueuedTurn(
@@ -40,6 +44,9 @@ class TeleBotTurnsMixin:
             review_target=review_target,
             reply_to_message_id=reply_to_message_id,
         )
+        if front:
+            queue.insert(0, item)
+            return 1
         queue.append(item)
         return len(queue)
 
@@ -124,58 +131,48 @@ class TeleBotTurnsMixin:
         except Exception:
             pass
 
-    def _build_queue_summary(self, chat_id: int) -> str:
-        queued = self._queued_turns.get(chat_id) or []
-        running = chat_id in self._active_turns
-        lines = [
-            f"Queue: {len(queued)} pending",
-            f"State: {'running' if running else 'idle'}",
-        ]
-        if not queued:
-            lines.append("No queued messages.")
-            return "\n".join(lines)
-
-        lines.append("")
-        lines.append("Next messages:")
-        for idx, item in enumerate(queued[:5], start=1):
-            preview = self._queue_preview(item)
-            lines.append(f"{idx}. {preview}")
-        if len(queued) > 5:
-            lines.append(f"... +{len(queued) - 5} more")
-        return "\n".join(lines)
-
-    def _queue_preview(self, item: QueuedTurn) -> str:
-        if item.kind == "review":
-            target = item.review_target if isinstance(item.review_target, dict) else {}
-            target_type = str(target.get("type") or "").strip()
-            if target_type == "baseBranch":
-                branch = str(target.get("branch") or "").strip()
-                return f"[review] branch {branch}" if branch else "[review] branch"
-            if target_type == "commit":
-                sha = str(target.get("sha") or "").strip()
-                return f"[review] commit {sha}" if sha else "[review] commit"
-            if target_type == "custom":
-                instructions = str(target.get("instructions") or "").strip()
-                return f"[review] {_truncate(' '.join(instructions.split()), 56)}"
-            return "[review] uncommitted changes"
-        inputs = item.input_items if isinstance(item.input_items, list) else []
-        has_image = any(
-            isinstance(entry, dict) and str(entry.get("type") or "").strip() in {"localImage", "image"}
-            for entry in inputs
-        )
-        if has_image:
-            caption = " ".join((item.text or "").split()).strip()
-            if caption:
-                return f"[image] {_truncate(caption, 60)}"
-            return "[image] (no caption)"
-        text = item.text or ""
-        return _truncate(" ".join(text.split()), 72)
-
     def _create_queue_worker(self, chat_id: int, bot: Bot) -> asyncio.Task[None]:
         return asyncio.create_task(
             self._run_turn_queue(chat_id, bot),
             name=f"turn-queue:{chat_id}",
         )
+
+    def _build_commit_prompt(self, instruction: str | None) -> str:
+        clean = " ".join((instruction or "").split()).strip()
+        lines = [
+            "Create exactly one git commit for the current repository changes.",
+            "Inspect staged, unstaged, and untracked changes before committing.",
+            "Use a concise, professional commit message.",
+            "Do not push, do not create tags, and do not amend previous commits.",
+            "If there is nothing to commit, explain that clearly and stop.",
+        ]
+        if clean:
+            lines.append(f"Additional instruction from user: {clean}")
+        lines.append("After completion, report: commit SHA, commit subject, and changed files count.")
+        return "\n".join(lines)
+
+    async def _resolve_commit_overrides(self, chat_id: int) -> tuple[str | None, str | None]:
+        preferred_model = COMMIT_FAST_MODEL
+        preferred_effort = COMMIT_FAST_EFFORT
+
+        selected_model = self.get_selected_model_for_chat(chat_id)
+        chosen_model: str | None = preferred_model
+        chosen_effort: str | None = preferred_effort
+        try:
+            models = await self._refresh_models(force=False, max_age_s=300.0)
+            known_ids = {_as_clean_str(item.get("id")) for item in models if isinstance(item, dict)}
+            known_ids.discard(None)
+            if known_ids and preferred_model not in known_ids:
+                chosen_model = selected_model
+        except Exception:
+            chosen_model = selected_model
+
+        target_model = chosen_model or self._effective_model_id_for_chat(chat_id)
+        supported = self._supported_efforts_for_model(target_model)
+        if supported and preferred_effort not in supported:
+            fallback_effort, _source = self._effective_effort_summary(chat_id, target_model)
+            chosen_effort = fallback_effort
+        return (chosen_model, chosen_effort)
 
     async def _run_turn_queue(self, chat_id: int, bot: Bot) -> None:
         current = asyncio.current_task()
@@ -188,9 +185,12 @@ class TeleBotTurnsMixin:
                     await self._run_single_turn(chat_id, queued, bot)
                 except Exception as e:
                     try:
-                        await bot.send_message(
+                        await self._send_turn_error_card(
                             chat_id=chat_id,
-                            text=f"Failed to process queued turn: {_truncate(str(e), 140)}",
+                            bot=bot,
+                            queued=queued,
+                            error_text=str(e),
+                            prefix="Queued turn failed.",
                         )
                     except Exception:
                         pass
@@ -204,6 +204,7 @@ class TeleBotTurnsMixin:
     async def _run_single_turn(self, chat_id: int, queued: QueuedTurn, bot: Bot) -> None:
         async with self._get_lock(chat_id):
             thread_id = await self.ensure_thread_for_chat(chat_id)
+            self._ensure_thread_subtitle(thread_id, queued)
 
             try:
                 await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
@@ -216,9 +217,13 @@ class TeleBotTurnsMixin:
                     "Review queued. Starting review..."
                     if queued.kind == "review"
                     else (
+                        "Commit queued. Preparing commit..."
+                        if queued.kind == "commit"
+                        else (
                         "Image received. Starting turn..."
                         if self._queue_preview(queued).startswith("[image]")
                         else "Received. Starting turn..."
+                        )
                     )
                 ),
                 "disable_notification": True,
@@ -234,6 +239,21 @@ class TeleBotTurnsMixin:
                         thread_id,
                         target=target,
                         delivery="inline",
+                    )
+                elif queued.kind == "commit":
+                    commit_prompt = self._build_commit_prompt(queued.text)
+                    commit_model, commit_effort = await self._resolve_commit_overrides(chat_id)
+                    permission_profile = self._effective_permission_profile(chat_id)
+                    sandbox_type = permission_profile.get("sandbox_type")
+                    sandbox_override = sandbox_type if isinstance(sandbox_type, str) else None
+                    session = await self._codex.start_turn_inputs(
+                        thread_id,
+                        [{"type": "text", "text": commit_prompt}],
+                        model=commit_model,
+                        effort=commit_effort,
+                        sandbox_type=sandbox_override,
+                        approval_policy=self._effective_approval_policy_for_chat(chat_id),
+                        network_access=self._effective_network_access_for_chat(chat_id),
                     )
                 else:
                     selected_effort = self.get_selected_effort_for_chat(chat_id)
@@ -262,37 +282,28 @@ class TeleBotTurnsMixin:
                         network_access=self._effective_network_access_for_chat(chat_id),
                     )
             except Exception as e:
-                placeholder_removed = False
                 try:
                     await bot.delete_message(chat_id=chat_id, message_id=placeholder.message_id)
-                    placeholder_removed = True
                 except Exception:
                     pass
-                if placeholder_removed:
-                    error_kwargs: dict[str, object] = {
-                        "chat_id": chat_id,
-                        "text": (
-                            f"Failed to start review: {e}"
-                            if queued.kind == "review"
-                            else f"Failed to start turn: {e}"
-                        ),
-                    }
-                    if queued.reply_to_message_id is not None:
-                        error_kwargs["reply_to_message_id"] = queued.reply_to_message_id
-                        error_kwargs["allow_sending_without_reply"] = True
-                    await bot.send_message(**error_kwargs)
-                else:
-                    await bot.edit_message_text(
-                        chat_id=chat_id,
-                        message_id=placeholder.message_id,
-                        text=(
-                            f"Failed to start review: {e}"
-                            if queued.kind == "review"
-                            else f"Failed to start turn: {e}"
-                        ),
-                    )
+                await self._send_turn_error_card(
+                    chat_id=chat_id,
+                    bot=bot,
+                    queued=queued,
+                    error_text=str(e),
+                    prefix=(
+                        "Failed to start review."
+                        if queued.kind == "review"
+                        else ("Failed to start commit." if queued.kind == "commit" else "Failed to start turn.")
+                    ),
+                )
                 return
             self._active_turns[chat_id] = (session.thread_id, session.turn_id)
+            active_kind = getattr(self, "_active_turn_kind_by_chat", None)
+            if not isinstance(active_kind, dict):
+                active_kind = {}
+                setattr(self, "_active_turn_kind_by_chat", active_kind)
+            active_kind[chat_id] = queued.kind
             try:
                 await self._render_panel(chat_id, bot)
             except Exception:
@@ -473,6 +484,9 @@ class TeleBotTurnsMixin:
                 typing_task.cancel()
                 await asyncio.gather(typing_task, return_exceptions=True)
                 self._active_turns.pop(chat_id, None)
+                active_kind = getattr(self, "_active_turn_kind_by_chat", None)
+                if isinstance(active_kind, dict):
+                    active_kind.pop(chat_id, None)
                 try:
                     await self._render_panel(chat_id, bot)
                 except Exception:

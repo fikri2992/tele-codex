@@ -30,7 +30,7 @@ class ChatInputState:
 
 @dataclass
 class QueuedTurn:
-    kind: str  # message|review
+    kind: str  # message|review|commit
     text: str | None = None
     input_items: list[dict[str, Any]] | None = None
     review_target: dict[str, Any] | None = None

@@ -46,8 +46,9 @@ Minimal Telegram bot that forwards chat messages to a local `codex app-server` p
 - `/rename [title]` rename current session
 - `/approval [read_only|default|full_access|reset]` set permission profile (sandbox + approvals)
 - `/model [id|default]` select model for this chat (2-step inline flow: model -> thinking level)
-- `/queue` show queued messages/reviews for this chat
+- `/queue` show queued messages/reviews/commits for this chat
 - `/review [branch <name>|commit <sha>|custom <instructions>]` run Codex code review (default: uncommitted changes)
+- `/commit [instructions]` create one git commit for current changes using commit model profile (`gpt-5.1-codex-mini`, `medium`)
 - `/stop` interrupt the active turn
 - `/cancel` cancel an active prompt (search/rename)
 - `/status [full]` show compact status or full diagnostics

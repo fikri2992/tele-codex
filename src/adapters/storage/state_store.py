@@ -15,6 +15,7 @@ def _load_state() -> dict[str, Any]:
             "chat_efforts": {},
             "chat_permissions": {},
             "thread_titles": {},
+            "thread_subtitles": {},
             "chat_panels": {},
         }
 
@@ -29,6 +30,7 @@ def _load_state() -> dict[str, Any]:
         raw.setdefault("chat_efforts", {})
         raw.setdefault("chat_permissions", {})
         raw.setdefault("thread_titles", {})
+        raw.setdefault("thread_subtitles", {})
         raw.setdefault("chat_panels", {})
         return raw
     except Exception:
