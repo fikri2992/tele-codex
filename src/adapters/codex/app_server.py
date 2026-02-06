@@ -228,6 +228,30 @@ class CodexAppServer:
         session = self._get_or_create_turn_session(thread_id, turn["id"])
         return session
 
+    async def start_review(
+        self,
+        thread_id: str,
+        *,
+        target: dict[str, Any] | None = None,
+        delivery: str = "inline",
+    ) -> TurnSession:
+        params: dict[str, Any] = {
+            "threadId": thread_id,
+            "delivery": delivery,
+            "target": target or {"type": "uncommittedChanges"},
+        }
+        res = await self._rpc.request("review/start", params)
+        turn = res["turn"]
+        review_thread_id = res.get("reviewThreadId")
+        effective_thread_id = (
+            review_thread_id
+            if isinstance(review_thread_id, str) and review_thread_id.strip()
+            else thread_id
+        )
+        self._loaded_threads.add(effective_thread_id)
+        session = self._get_or_create_turn_session(effective_thread_id, turn["id"])
+        return session
+
     def _get_or_create_turn_session(self, thread_id: str, turn_id: str) -> TurnSession:
         session = self._turn_sessions.get((thread_id, turn_id))
         if session is None:

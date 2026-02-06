@@ -19,6 +19,8 @@ class TeleBotCommandsMixin:
             "/rename [title] - rename current session\n"
             "/approval [read_only|default|full_access|reset] - set permission profile\n"
             "/model [id|default] - select model + thinking level for this chat\n"
+            "/queue - show queued messages for this chat\n"
+            "/review [branch <name>|commit <sha>|custom <instructions>] - run code review\n"
             "/panel - show session panel\n"
             "/thread - show current thread id\n"
             "/status [full] - show bot + Codex status\n"
@@ -166,6 +168,81 @@ class TeleBotCommandsMixin:
         chat_id = update.effective_chat.id
         thread_id = self.get_thread_for_chat(chat_id)
         await update.effective_message.reply_text(thread_id or "No thread yet. Send a message or use /new.")
+
+    async def handle_queue(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_allowed(update):
+            await update.effective_message.reply_text("Unauthorized.")
+            return
+        chat_id = update.effective_chat.id
+        await update.effective_message.reply_text(self._build_queue_summary(chat_id))
+
+    async def handle_review(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._is_allowed(update):
+            await update.effective_message.reply_text("Unauthorized.")
+            return
+
+        chat_id = update.effective_chat.id
+        args = context.args if getattr(context, "args", None) else []
+
+        target: dict[str, str]
+        label: str
+        if not args:
+            target = {"type": "uncommittedChanges"}
+            label = "uncommitted changes"
+        else:
+            mode = args[0].strip().lower()
+            rest = " ".join(args[1:]).strip()
+            if mode in {"branch", "base"}:
+                if not rest:
+                    await update.effective_message.reply_text("Usage: /review branch <name>")
+                    return
+                target = {"type": "baseBranch", "branch": rest}
+                label = f"branch {rest}"
+            elif mode == "commit":
+                if not rest:
+                    await update.effective_message.reply_text("Usage: /review commit <sha>")
+                    return
+                target = {"type": "commit", "sha": rest}
+                label = f"commit {rest}"
+            elif mode == "custom":
+                if not rest:
+                    await update.effective_message.reply_text("Usage: /review custom <instructions>")
+                    return
+                target = {"type": "custom", "instructions": rest}
+                label = "custom instructions"
+            elif len(args) == 1:
+                target = {"type": "baseBranch", "branch": mode}
+                label = f"branch {mode}"
+            else:
+                await update.effective_message.reply_text(
+                    "Usage:\n"
+                    "/review\n"
+                    "/review branch <name>\n"
+                    "/review commit <sha>\n"
+                    "/review custom <instructions>"
+                )
+                return
+
+        queue_pos = self._enqueue_turn(
+            chat_id,
+            kind="review",
+            review_target=target,
+            reply_to_message_id=update.effective_message.message_id,
+        )
+        worker = self._queue_workers.get(chat_id)
+        worker_running = worker is not None and not worker.done()
+        if worker_running:
+            await update.effective_message.reply_text(
+                f"Review queued (#{queue_pos}): {label}",
+                disable_notification=True,
+            )
+        else:
+            self._queue_workers[chat_id] = self._create_queue_worker(chat_id, context.bot)
+
+        try:
+            await self._render_panel(chat_id, context.bot)
+        except Exception:
+            pass
 
     async def handle_cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_allowed(update):

@@ -17,6 +17,10 @@
   - Registers Telegram command/message/callback handlers.
   - Owns application lifecycle (`initialize/start/polling/stop/shutdown`).
 
+- `src/bootstrap/cli.py`
+  - Console entrypoint for packaged tool usage (`telecodex`).
+  - Resolves `--cwd` and launches bootstrap app.
+
 - `src/domain/*`
   - Core domain values and models:
     - `constants.py`

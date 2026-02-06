@@ -27,3 +27,11 @@ class ChatInputState:
     kind: str  # resume_search|rename
     message_id: int | None = None
 
+
+@dataclass
+class QueuedTurn:
+    kind: str  # message|review
+    text: str | None = None
+    review_target: dict[str, Any] | None = None
+    reply_to_message_id: int | None = None
+

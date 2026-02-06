@@ -3,17 +3,58 @@ from __future__ import annotations
 import asyncio
 import time
 
-from telegram import Update
+from telegram import Bot, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from src.adapters.telegram.formatting import _markdown_to_telegram_html
-from src.domain.models import ChatInputState
+from src.domain.models import QueuedTurn
 from src.shared.utils import _chunk_text, _truncate
 
 
 class TeleBotTurnsMixin:
+    def _get_lock(self, chat_id: int) -> asyncio.Lock:
+        lock = self._chat_locks.get(chat_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._chat_locks[chat_id] = lock
+        return lock
+
+    def _enqueue_turn(
+        self,
+        chat_id: int,
+        text: str | None = None,
+        *,
+        reply_to_message_id: int | None = None,
+        kind: str = "message",
+        review_target: dict[str, str] | None = None,
+    ) -> int:
+        queue = self._queued_turns.setdefault(chat_id, [])
+        item = QueuedTurn(
+            kind=kind,
+            text=text,
+            review_target=review_target,
+            reply_to_message_id=reply_to_message_id,
+        )
+        queue.append(item)
+        return len(queue)
+
+    def _dequeue_turn(self, chat_id: int) -> QueuedTurn | None:
+        queue = self._queued_turns.get(chat_id)
+        if not queue:
+            return None
+        item = queue.pop(0)
+        if not queue:
+            self._queued_turns.pop(chat_id, None)
+        return item
+
+    def _queued_turn_count(self, chat_id: int) -> int:
+        queue = self._queued_turns.get(chat_id)
+        if not queue:
+            return 0
+        return len(queue)
+
     async def handle_text(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._is_allowed(update):
             await update.effective_message.reply_text("Unauthorized.")
@@ -56,47 +97,190 @@ class TeleBotTurnsMixin:
                 await self._render_panel(chat_id, context.bot)
                 return
 
+        queue_pos = self._enqueue_turn(
+            chat_id,
+            text,
+            reply_to_message_id=message.message_id,
+        )
+        worker = self._queue_workers.get(chat_id)
+        worker_running = worker is not None and not worker.done()
+
+        if worker_running:
+            try:
+                await message.reply_text(
+                    f"Queued (#{queue_pos}).",
+                    disable_notification=True,
+                )
+            except Exception:
+                pass
+        else:
+            self._queue_workers[chat_id] = self._create_queue_worker(chat_id, context.bot)
+
+        try:
+            await self._render_panel(chat_id, context.bot)
+        except Exception:
+            pass
+
+    def _build_queue_summary(self, chat_id: int) -> str:
+        queued = self._queued_turns.get(chat_id) or []
+        running = chat_id in self._active_turns
+        lines = [
+            f"Queue: {len(queued)} pending",
+            f"State: {'running' if running else 'idle'}",
+        ]
+        if not queued:
+            lines.append("No queued messages.")
+            return "\n".join(lines)
+
+        lines.append("")
+        lines.append("Next messages:")
+        for idx, item in enumerate(queued[:5], start=1):
+            preview = self._queue_preview(item)
+            lines.append(f"{idx}. {preview}")
+        if len(queued) > 5:
+            lines.append(f"... +{len(queued) - 5} more")
+        return "\n".join(lines)
+
+    def _queue_preview(self, item: QueuedTurn) -> str:
+        if item.kind == "review":
+            target = item.review_target if isinstance(item.review_target, dict) else {}
+            target_type = str(target.get("type") or "").strip()
+            if target_type == "baseBranch":
+                branch = str(target.get("branch") or "").strip()
+                return f"[review] branch {branch}" if branch else "[review] branch"
+            if target_type == "commit":
+                sha = str(target.get("sha") or "").strip()
+                return f"[review] commit {sha}" if sha else "[review] commit"
+            if target_type == "custom":
+                instructions = str(target.get("instructions") or "").strip()
+                return f"[review] {_truncate(' '.join(instructions.split()), 56)}"
+            return "[review] uncommitted changes"
+        text = item.text or ""
+        return _truncate(" ".join(text.split()), 72)
+
+    def _create_queue_worker(self, chat_id: int, bot: Bot) -> asyncio.Task[None]:
+        return asyncio.create_task(
+            self._run_turn_queue(chat_id, bot),
+            name=f"turn-queue:{chat_id}",
+        )
+
+    async def _run_turn_queue(self, chat_id: int, bot: Bot) -> None:
+        current = asyncio.current_task()
+        try:
+            while True:
+                queued = self._dequeue_turn(chat_id)
+                if queued is None:
+                    break
+                try:
+                    await self._run_single_turn(chat_id, queued, bot)
+                except Exception as e:
+                    try:
+                        await bot.send_message(
+                            chat_id=chat_id,
+                            text=f"Failed to process queued turn: {_truncate(str(e), 140)}",
+                        )
+                    except Exception:
+                        pass
+        finally:
+            existing = self._queue_workers.get(chat_id)
+            if existing is current:
+                self._queue_workers.pop(chat_id, None)
+            if self._queued_turn_count(chat_id) > 0 and chat_id not in self._queue_workers:
+                self._queue_workers[chat_id] = self._create_queue_worker(chat_id, bot)
+
+    async def _run_single_turn(self, chat_id: int, queued: QueuedTurn, bot: Bot) -> None:
         async with self._get_lock(chat_id):
             thread_id = await self.ensure_thread_for_chat(chat_id)
 
             try:
-                await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+                await bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
             except Exception:
                 pass
 
-            placeholder = await message.reply_text("Received. Starting turn...")
+            placeholder_kwargs: dict[str, object] = {
+                "chat_id": chat_id,
+                "text": (
+                    "Review queued. Starting review..."
+                    if queued.kind == "review"
+                    else "Received. Starting turn..."
+                ),
+                "disable_notification": True,
+            }
+            if queued.reply_to_message_id is not None:
+                placeholder_kwargs["reply_to_message_id"] = queued.reply_to_message_id
+                placeholder_kwargs["allow_sending_without_reply"] = True
+            placeholder = await bot.send_message(**placeholder_kwargs)
             try:
-                selected_effort = self.get_selected_effort_for_chat(chat_id)
-                if selected_effort:
-                    model_id = self._effective_model_id_for_chat(chat_id)
-                    supported = self._supported_efforts_for_model(model_id)
-                    if supported and selected_effort not in supported:
-                        self.set_selected_effort_for_chat(chat_id, None)
-                        selected_effort = None
-                permission_profile = self._effective_permission_profile(chat_id)
-                sandbox_type = permission_profile.get("sandbox_type")
-                sandbox_override = sandbox_type if isinstance(sandbox_type, str) else None
-                session = await self._codex.start_turn(
-                    thread_id,
-                    text,
-                    model=self.get_selected_model_for_chat(chat_id),
-                    effort=selected_effort,
-                    sandbox_type=sandbox_override,
-                    approval_policy=self._effective_approval_policy_for_chat(chat_id),
-                    network_access=self._effective_network_access_for_chat(chat_id),
-                )
+                if queued.kind == "review":
+                    target = queued.review_target if isinstance(queued.review_target, dict) else None
+                    session = await self._codex.start_review(
+                        thread_id,
+                        target=target,
+                        delivery="inline",
+                    )
+                else:
+                    text = (queued.text or "").strip()
+                    if not text:
+                        return
+                    selected_effort = self.get_selected_effort_for_chat(chat_id)
+                    if selected_effort:
+                        model_id = self._effective_model_id_for_chat(chat_id)
+                        supported = self._supported_efforts_for_model(model_id)
+                        if supported and selected_effort not in supported:
+                            self.set_selected_effort_for_chat(chat_id, None)
+                            selected_effort = None
+                    permission_profile = self._effective_permission_profile(chat_id)
+                    sandbox_type = permission_profile.get("sandbox_type")
+                    sandbox_override = sandbox_type if isinstance(sandbox_type, str) else None
+                    session = await self._codex.start_turn(
+                        thread_id,
+                        text,
+                        model=self.get_selected_model_for_chat(chat_id),
+                        effort=selected_effort,
+                        sandbox_type=sandbox_override,
+                        approval_policy=self._effective_approval_policy_for_chat(chat_id),
+                        network_access=self._effective_network_access_for_chat(chat_id),
+                    )
             except Exception as e:
-                await placeholder.edit_text(f"Failed to start turn: {e}")
+                placeholder_removed = False
+                try:
+                    await bot.delete_message(chat_id=chat_id, message_id=placeholder.message_id)
+                    placeholder_removed = True
+                except Exception:
+                    pass
+                if placeholder_removed:
+                    error_kwargs: dict[str, object] = {
+                        "chat_id": chat_id,
+                        "text": (
+                            f"Failed to start review: {e}"
+                            if queued.kind == "review"
+                            else f"Failed to start turn: {e}"
+                        ),
+                    }
+                    if queued.reply_to_message_id is not None:
+                        error_kwargs["reply_to_message_id"] = queued.reply_to_message_id
+                        error_kwargs["allow_sending_without_reply"] = True
+                    await bot.send_message(**error_kwargs)
+                else:
+                    await bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=placeholder.message_id,
+                        text=(
+                            f"Failed to start review: {e}"
+                            if queued.kind == "review"
+                            else f"Failed to start turn: {e}"
+                        ),
+                    )
                 return
-            self._active_turns[chat_id] = (thread_id, session.turn_id)
+            self._active_turns[chat_id] = (session.thread_id, session.turn_id)
             try:
-                await self._render_panel(chat_id, context.bot)
+                await self._render_panel(chat_id, bot)
             except Exception:
                 pass
 
             typing_stop = asyncio.Event()
             typing_task = asyncio.create_task(
-                self._typing_pulse_loop(chat_id=chat_id, bot=context.bot, stop_event=typing_stop),
+                self._typing_pulse_loop(chat_id=chat_id, bot=bot, stop_event=typing_stop),
                 name=f"typing-pulse:{chat_id}",
             )
             try:
@@ -114,7 +298,11 @@ class TeleBotTurnsMixin:
                 )
                 spinner_idx += 1
                 try:
-                    await placeholder.edit_text(initial_text)
+                    await bot.edit_message_text(
+                        chat_id=chat_id,
+                        message_id=placeholder.message_id,
+                        text=initial_text,
+                    )
                     last_sent = initial_text
                     last_edit = time.monotonic()
                 except BadRequest as e:
@@ -158,7 +346,11 @@ class TeleBotTurnsMixin:
                     if preview == last_sent:
                         continue
                     try:
-                        await placeholder.edit_text(preview)
+                        await bot.edit_message_text(
+                            chat_id=chat_id,
+                            message_id=placeholder.message_id,
+                            text=preview,
+                        )
                         last_edit = now
                         last_sent = preview
                     except BadRequest as e:
@@ -173,36 +365,96 @@ class TeleBotTurnsMixin:
 
                 chunks = _chunk_text(final_text)
                 html_chunks = [_markdown_to_telegram_html(chunk) for chunk in chunks]
+                placeholder_removed = False
                 try:
-                    await placeholder.edit_text(
-                        html_chunks[0],
-                        parse_mode=ParseMode.HTML,
-                        disable_web_page_preview=True,
-                    )
+                    await bot.delete_message(chat_id=chat_id, message_id=placeholder.message_id)
+                    placeholder_removed = True
                 except Exception:
+                    pass
+
+                if placeholder_removed:
                     try:
-                        await placeholder.edit_text(chunks[0])
+                        first_kwargs: dict[str, object] = {
+                            "chat_id": chat_id,
+                            "text": html_chunks[0],
+                            "parse_mode": ParseMode.HTML,
+                            "disable_web_page_preview": True,
+                        }
+                        if queued.reply_to_message_id is not None:
+                            first_kwargs["reply_to_message_id"] = queued.reply_to_message_id
+                            first_kwargs["allow_sending_without_reply"] = True
+                        await bot.send_message(**first_kwargs)
                     except Exception:
-                        await message.reply_text(chunks[0])
+                        first_plain_kwargs: dict[str, object] = {
+                            "chat_id": chat_id,
+                            "text": chunks[0],
+                        }
+                        if queued.reply_to_message_id is not None:
+                            first_plain_kwargs["reply_to_message_id"] = queued.reply_to_message_id
+                            first_plain_kwargs["allow_sending_without_reply"] = True
+                        await bot.send_message(**first_plain_kwargs)
+                else:
+                    try:
+                        await bot.edit_message_text(
+                            chat_id=chat_id,
+                            message_id=placeholder.message_id,
+                            text=html_chunks[0],
+                            parse_mode=ParseMode.HTML,
+                            disable_web_page_preview=True,
+                        )
+                    except Exception:
+                        try:
+                            await bot.edit_message_text(
+                                chat_id=chat_id,
+                                message_id=placeholder.message_id,
+                                text=chunks[0],
+                            )
+                        except Exception:
+                            try:
+                                first_kwargs = {
+                                    "chat_id": chat_id,
+                                    "text": html_chunks[0],
+                                    "parse_mode": ParseMode.HTML,
+                                    "disable_web_page_preview": True,
+                                }
+                                if queued.reply_to_message_id is not None:
+                                    first_kwargs["reply_to_message_id"] = queued.reply_to_message_id
+                                    first_kwargs["allow_sending_without_reply"] = True
+                                await bot.send_message(**first_kwargs)
+                            except Exception:
+                                first_plain_kwargs = {
+                                    "chat_id": chat_id,
+                                    "text": chunks[0],
+                                }
+                                if queued.reply_to_message_id is not None:
+                                    first_plain_kwargs["reply_to_message_id"] = queued.reply_to_message_id
+                                    first_plain_kwargs["allow_sending_without_reply"] = True
+                                await bot.send_message(**first_plain_kwargs)
 
                 for idx in range(1, len(chunks)):
                     html_chunk = html_chunks[idx]
                     plain_chunk = chunks[idx]
                     try:
-                        await message.reply_text(
-                            html_chunk,
+                        await bot.send_message(
+                            chat_id=chat_id,
+                            text=html_chunk,
                             parse_mode=ParseMode.HTML,
                             disable_web_page_preview=True,
+                            disable_notification=True,
                         )
                     except Exception:
-                        await message.reply_text(plain_chunk)
+                        await bot.send_message(
+                            chat_id=chat_id,
+                            text=plain_chunk,
+                            disable_notification=True,
+                        )
             finally:
                 typing_stop.set()
                 typing_task.cancel()
                 await asyncio.gather(typing_task, return_exceptions=True)
                 self._active_turns.pop(chat_id, None)
                 try:
-                    await self._render_panel(chat_id, context.bot)
+                    await self._render_panel(chat_id, bot)
                 except Exception:
                     pass
 

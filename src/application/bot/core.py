@@ -12,8 +12,10 @@ from src.adapters.config.env import Settings
 from src.adapters.repo.git_repo import _detect_repo_info
 from src.adapters.storage.state_store import _load_state, _save_state
 from src.domain.constants import DEFAULT_PERMISSION_PROFILE, DEFAULT_THREAD_SOURCE_KINDS, PERMISSION_PROFILES
-from src.domain.models import ChatInputState, PendingApproval, ResumePickerState
+from src.domain.models import ChatInputState, PendingApproval, QueuedTurn, ResumePickerState
 from src.shared.utils import _as_clean_str, _as_int, _is_path_under, _normalize_git_origin
+
+
 class TeleBotCoreMixin:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -26,6 +28,8 @@ class TeleBotCoreMixin:
         self._thread_cache: dict[str, dict[str, Any]] = {}
         self._resume_picker: dict[int, ResumePickerState] = {}
         self._chat_input: dict[int, ChatInputState] = {}
+        self._queued_turns: dict[int, list[QueuedTurn]] = {}
+        self._queue_workers: dict[int, asyncio.Task[None]] = {}
         self._app_config_cache: dict[str, Any] | None = None
         self._app_config_fetched_at = 0.0
         self._app_config_lock = asyncio.Lock()
@@ -43,13 +47,6 @@ class TeleBotCoreMixin:
 
     async def close(self) -> None:
         await self._codex.close()
-
-    def _get_lock(self, chat_id: int) -> asyncio.Lock:
-        lock = self._chat_locks.get(chat_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._chat_locks[chat_id] = lock
-        return lock
 
     def get_thread_for_chat(self, chat_id: int) -> str | None:
         return self._state.get("chat_threads", {}).get(str(chat_id))

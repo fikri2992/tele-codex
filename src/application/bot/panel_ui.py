@@ -34,6 +34,7 @@ class TeleBotPanelUIMixin:
             f"Repo: {self._repo.name}",
             f"Session: {session_txt}",
             f"Turn: {run_txt}",
+            f"Queue: {self._queued_turn_count(chat_id)}",
             model_line,
             (f"Thinking: {effort} ({effort_source})" if effort else f"Thinking: default ({effort_source})"),
             f"Permissions: {perm_label} ({perm_source})",
@@ -57,7 +58,10 @@ class TeleBotPanelUIMixin:
                 InlineKeyboardButton("Model", callback_data="u:panel:model"),
             ],
             [
+                InlineKeyboardButton("Queue", callback_data="u:panel:queue"),
                 InlineKeyboardButton("Rename", callback_data="u:panel:rename"),
+            ],
+            [
                 InlineKeyboardButton("Pin", callback_data="u:panel:pin"),
                 InlineKeyboardButton("Refresh", callback_data="u:panel:refresh"),
             ],
@@ -267,6 +271,7 @@ class TeleBotPanelUIMixin:
                 f"ID: {self._compact_thread_id(thread_id)}",
                 f"State: {turn_txt} | turns={self._codex.active_turns_count()} | approvals={len(self._pending_approvals)}",
                 codex_line,
+                f"Queue: {self._queued_turn_count(chat_id)}",
                 "",
                 "Config",
                 f"Model: {turn_model}",

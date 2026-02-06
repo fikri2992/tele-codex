@@ -36,10 +36,14 @@ class TeleBotApprovalUIMixin:
             item = PERMISSION_PROFILES[profile_key]
             item_label = str(item.get("label") or profile_key)
             description = str(item.get("description") or "")
-            selected = " [current]" if profile_key == key else ""
+            is_current = profile_key == key
+            selected = " [current]" if is_current else ""
             lines.append(f"{idx}. {item_label}{selected}")
             lines.append(description)
-            keyboard.append([InlineKeyboardButton(item_label, callback_data=f"u:approval:set:{profile_key}")])
+            button_label = item_label
+            if is_current:
+                button_label = f"✓ {item_label}"
+            keyboard.append([InlineKeyboardButton(button_label, callback_data=f"u:approval:set:{profile_key}")])
             lines.append("")
 
         if key != DEFAULT_PERMISSION_PROFILE:

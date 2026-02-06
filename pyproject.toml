@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telecodex"
+version = "0.1.0"
+description = "Telegram <-> Codex bridge bot with panel UX and per-chat runtime controls."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "python-telegram-bot>=21.0,<22",
+    "python-dotenv>=1.0,<2",
+]
+
+[project.scripts]
+telecodex = "src.bootstrap.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]

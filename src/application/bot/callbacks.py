@@ -45,6 +45,10 @@ class TeleBotCallbacksMixin:
                 await self._render_panel(chat_id, context.bot, edit_message_id=query.message.message_id)
                 return
 
+            if action == "queue":
+                await query.message.reply_text(self._build_queue_summary(chat_id))
+                return
+
             if action == "pin":
                 try:
                     await context.bot.pin_chat_message(
