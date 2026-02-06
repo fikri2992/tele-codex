@@ -9,9 +9,28 @@ from telegram.ext import (
     MessageHandler,
     filters,
 )
+from telegram import BotCommand
 
 from src.adapters.config.env import _load_settings
 from src.adapters.telegram.bot import TeleCodexBot
+
+
+def _bot_command_catalog() -> list[BotCommand]:
+    return [
+        BotCommand("help", "Show help"),
+        BotCommand("new", "Start a fresh session"),
+        BotCommand("resume", "Resume a session"),
+        BotCommand("rename", "Rename current session"),
+        BotCommand("approval", "Set permission profile"),
+        BotCommand("model", "Select model and thinking"),
+        BotCommand("queue", "Show queued turns"),
+        BotCommand("review", "Run code review"),
+        BotCommand("panel", "Show session panel"),
+        BotCommand("thread", "Show current thread id"),
+        BotCommand("status", "Show bot and Codex status"),
+        BotCommand("stop", "Interrupt active turn"),
+        BotCommand("cancel", "Cancel active prompt"),
+    ]
 
 
 async def main() -> None:
@@ -49,6 +68,7 @@ async def main() -> None:
     try:
         await app.initialize()
         app_initialized = True
+        await app.bot.set_my_commands(_bot_command_catalog())
         await app.start()
         app_started = True
 
